@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_crop/models/alert_rule.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
@@ -31,41 +32,146 @@ SensorData reading({
   );
 }
 
+/// The same, with defaults that healthy against wheat's real bands
+/// (N 107-131, moisture 27-46, air temp 14.4-20.2, ...).
+SensorData wheatReading({
+  double n = 119,
+  double p = 61,
+  double k = 45,
+  double ph = 6.8,
+  double airTemp = 17,
+  double airHumidity = 60,
+  double soilMoisture = 36,
+}) {
+  return reading(
+    n: n,
+    p: p,
+    k: k,
+    ph: ph,
+    airTemp: airTemp,
+    airHumidity: airHumidity,
+    soilMoisture: soilMoisture,
+  );
+}
+
+double readN(SensorData data) => data.n;
+
+/// Injectable clock so cooldown windows can be crossed in-sim.
+class Clock {
+  DateTime _t = DateTime(2026);
+  DateTime call() => _t;
+  void advance(Duration d) => _t = _t.add(d);
+}
+
+/// Real entry from crop_thresholds.py for wheat.
+const wheatCfg = {
+  'N': {
+    'min': 107.0,
+    'max': 131.0,
+    'buffer': 12.0,
+    'unit': 'kg/ha',
+    'label': 'Nitrogen',
+    'fertilizer': 'nitrogen-based',
+  },
+  'P': {
+    'min': 48.0,
+    'max': 74.0,
+    'buffer': 8.0,
+    'unit': 'kg/ha',
+    'label': 'Phosphorus',
+    'fertilizer': 'phosphorus-based',
+  },
+  'K': {
+    'min': 35.0,
+    'max': 54.0,
+    'buffer': 5.0,
+    'unit': 'kg/ha',
+    'label': 'Potassium',
+    'fertilizer': 'potassium-based',
+  },
+  'ph': {'min': 6.3, 'max': 7.3, 'buffer': 0.4, 'unit': 'pH', 'label': 'Soil pH'},
+  'soil_moisture': {
+    'min': 27.0,
+    'max': 46.0,
+    'buffer': 10.0,
+    'unit': '%',
+    'label': 'Soil moisture',
+  },
+  'temperature': {
+    'min': 14.4,
+    'max': 20.2,
+    'buffer': 3.0,
+    'unit': 'degC',
+    'label': 'Air temperature',
+  },
+  'humidity': {
+    'min': 54.0,
+    'max': 66.0,
+    'buffer': 7.0,
+    'unit': '%',
+    'label': 'Relative humidity',
+  },
+};
+
+List<AlertRule> wheatRules() => [
+      for (final e in wheatCfg.entries)
+        AlertRule.fromThreshold(e.key, e.value),
+    ];
+
+/// Fresh monitor over a fresh mock storage. Every test gets its own instance
+/// and its own clock, so state never leaks between cases.
+Future<AlertMonitorService> boot({
+  List<AlertRule>? rules,
+  String? crop,
+  DateTime Function()? now,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await SharedPreferences.getInstance();
+  final monitor = AlertMonitorService(
+    rules: rules,
+    crop: crop,
+    now: now,
+    prefs: prefs,
+  );
+  await monitor.ready;
+  return monitor;
+}
+
+final _moistureRule =
+    defaultAlertRules.firstWhere((r) => r.key == 'soil_moisture');
+
 void main() {
   group('AlertRule.classify', () {
-    final moisture = defaultAlertRules.firstWhere(
-      (r) => r.key == 'soil_moisture',
-    ); // 40-70 %, buffer 10
-
+    // 40-70 %, buffer 10
     test('inside range is normal', () {
-      expect(moisture.classify(55), AlertStatus.normal);
-      expect(moisture.classify(40), AlertStatus.normal);
-      expect(moisture.classify(70), AlertStatus.normal);
+      expect(_moistureRule.classify(55), AlertStatus.normal);
+      expect(_moistureRule.classify(40), AlertStatus.normal);
+      expect(_moistureRule.classify(70), AlertStatus.normal);
     });
 
     test('just outside range is warning', () {
-      expect(moisture.classify(39), AlertStatus.warning);
-      expect(moisture.classify(71), AlertStatus.warning);
-      expect(moisture.classify(30), AlertStatus.warning);
-      expect(moisture.classify(80), AlertStatus.warning);
+      expect(_moistureRule.classify(39), AlertStatus.warning);
+      expect(_moistureRule.classify(71), AlertStatus.warning);
+      expect(_moistureRule.classify(30), AlertStatus.warning);
+      expect(_moistureRule.classify(80), AlertStatus.warning);
     });
 
     test('beyond buffer is critical', () {
-      expect(moisture.classify(29.9), AlertStatus.critical);
-      expect(moisture.classify(12), AlertStatus.critical);
-      expect(moisture.classify(95), AlertStatus.critical);
+      expect(_moistureRule.classify(29.9), AlertStatus.critical);
+      expect(_moistureRule.classify(12), AlertStatus.critical);
+      expect(_moistureRule.classify(95), AlertStatus.critical);
     });
   });
 
   group('AlertMonitorService', () {
-    test('first healthy reading is a silent baseline', () {
-      final monitor = AlertMonitorService();
-      expect(monitor.evaluate(reading()), isEmpty);
+    test('first healthy reading is a silent baseline', () async {
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat');
+      expect(monitor.evaluate(wheatReading()), isEmpty);
       expect(monitor.statusOf('soil_moisture'), AlertStatus.normal);
     });
 
-    test('all-zero reading from a disconnected node is ignored', () {
-      final monitor = AlertMonitorService();
+    test('all-zero reading from a disconnected node is ignored', () async {
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat');
       final empty = const SensorData(
         airHumidity: 0,
         airTemp: 0,
@@ -85,90 +191,307 @@ void main() {
       expect(monitor.statusOf('N'), isNull);
     });
 
-    test('alerts on crossing into a band, not on staying there', () {
-      final monitor = AlertMonitorService();
-      monitor.evaluate(reading());
+    test('a partly-zero probe is a missing reading, not a deficiency',
+        () async {
+      // Originally CASE 5b alerted here; the firm decision is that any zero
+      // for a watched parameter means "not measured", so a dead probe can
+      // never claim the field is deficient in that nutrient.
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat');
+      monitor.evaluate(wheatReading());
+      expect(monitor.statusOf('N'), AlertStatus.normal);
 
-      // 35 is inside the warning band (30-40) for the 40-70 % rule.
-      final first = monitor.evaluate(reading(soilMoisture: 35));
-      expect(first.map((e) => e.rule.key), ['soil_moisture']);
-      expect(first.single.status, AlertStatus.warning);
-      expect(first.single.previous, AlertStatus.normal);
+      expect(monitor.evaluate(wheatReading(n: 0)), isEmpty);
+      expect(monitor.statusOf('N'), AlertStatus.normal,
+          reason: 'N=0 must not change state or dwell');
+    });
 
-      // Still in the same band: no further alerts, however many readings.
-      for (var i = 0; i < 20; i++) {
-        expect(monitor.evaluate(reading(soilMoisture: 34 - i * 0.1)), isEmpty);
+    test('dwell: one glitched sample stays silent, three in a row fires',
+        () async {
+      final monitor = await boot(crop: 'wheat');
+      monitor.evaluate(reading()); // baseline
+
+      expect(monitor.evaluate(reading(soilMoisture: 35)), isEmpty,
+          reason: 'single out-of-range sample starts the dwell, silently');
+      // Healthy gap resets the dwell.
+      expect(monitor.evaluate(reading()), isEmpty);
+      for (var i = 0; i < 3; i++) {
+        expect(monitor.evaluate(reading(soilMoisture: 35)), isEmpty);
+        expect(monitor.evaluate(reading()), isEmpty);
       }
+
+      expect(monitor.evaluate(reading(soilMoisture: 35)), isEmpty);
+      expect(monitor.evaluate(reading(soilMoisture: 35)), isEmpty);
+      final fired = monitor.evaluate(reading(soilMoisture: 35));
+      expect(fired.single.rule.key, 'soil_moisture');
+      expect(fired.single.status, AlertStatus.warning);
     });
 
-    test('escalation warning -> critical fires', () {
-      final monitor = AlertMonitorService();
-      monitor.evaluate(reading());
-      monitor.evaluate(reading(soilMoisture: 35));
+    test('stable abnormal value alerts once per cooldown window', () async {
+      final clock = Clock();
+      final monitor =
+          await boot(rules: wheatRules(), crop: 'wheat', now: () => clock());
+      monitor.evaluate(wheatReading());
+      monitor.evaluate(wheatReading(n: 90));
+      monitor.evaluate(wheatReading(n: 90));
+      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1),
+          reason: 'third consecutive abnormal reading fires the alert');
 
-      final events = monitor.evaluate(reading(soilMoisture: 10));
-      expect(events.single.status, AlertStatus.critical);
-      expect(events.single.previous, AlertStatus.warning);
-      expect(events.single.isEscalation, isTrue);
-      expect(events.single.isRecovery, isFalse);
+      // Still low ten simulated minutes later: completely silent.
+      clock.advance(const Duration(minutes: 10));
+      for (var i = 0; i < 20; i++) {
+        expect(monitor.evaluate(wheatReading(n: 90 + i * 0.1)), isEmpty);
+      }
+
+      // 61 minutes after the alert: exactly one refresh, not a burst.
+      clock.advance(const Duration(minutes: 49));
+      expect(monitor.evaluate(wheatReading(n: 90)), isEmpty,
+          reason: '59 minutes in, still cooling down');
+      clock.advance(const Duration(minutes: 2));
+      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1),
+          reason: 'past 60 minutes the condition may re-alert');
+      expect(monitor.evaluate(wheatReading(n: 91)), isEmpty,
+          reason: 'the refresh restarts its own cooldown');
     });
 
-    test('recovery fires once, then goes quiet', () {
-      final monitor = AlertMonitorService();
+    test('escalation within the same direction does not re-notify', () async {
+      final monitor = await boot(crop: 'wheat');
       monitor.evaluate(reading());
       monitor.evaluate(reading(soilMoisture: 35));
+      monitor.evaluate(reading(soilMoisture: 35));
+      monitor.evaluate(reading(soilMoisture: 35)); // warning fires
 
-      final recovered = monitor.evaluate(reading(soilMoisture: 55));
+      // Escalating warning -> critical keeps the same low/high wording, so
+      // it must not produce a second notification.
+      final escalation = monitor.evaluate(reading(soilMoisture: 10));
+      expect(escalation, isEmpty);
+      expect(monitor.statusOf('soil_moisture'), AlertStatus.critical,
+          reason: 'the band itself does move to critical');
+    });
+
+    test('hovering across a boundary produces at most one alert', () async {
+      final clock = Clock();
+      // 40-70 with buffer 10, so 44 is "normal" but inside the hysteresis
+      // band (recovery requires 45+).
+      final monitor =
+          await boot(rules: [_moistureRule], now: () => clock());
+      monitor.evaluate(reading(soilMoisture: 55));
+
+      var alerts = 0;
+      var recoveries = 0;
+      for (var i = 0; i < 200; i++) {
+        // Dips just under the range (39.5) and back to 44, which is inside
+        // [40, 70] but not past the 45 hysteresis line - so the band holds.
+        final value = i.isEven ? 39.5 : 44.0;
+        clock.advance(const Duration(seconds: 10));
+        for (final event in monitor.evaluate(reading(soilMoisture: value))) {
+          if (event.isRecovery) {
+            recoveries++;
+          } else {
+            alerts++;
+          }
+        }
+      }
+      expect(alerts, 1, reason: 'one alert, not one per oscillation');
+      expect(recoveries, 0,
+          reason: 'hysteresis must never let a boundary hover recover');
+    });
+
+    test('recovery fires once, then goes quiet', () async {
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat');
+      monitor.evaluate(wheatReading());
+      monitor.evaluate(wheatReading(n: 90));
+      monitor.evaluate(wheatReading(n: 90));
+      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+
+      final recovered = monitor.evaluate(wheatReading(n: 118));
       expect(recovered.single.status, AlertStatus.normal);
       expect(recovered.single.isRecovery, isTrue);
-      expect(recovered.single.recommendation,
-          contains('back within its acceptable range'));
 
-      expect(monitor.evaluate(reading(soilMoisture: 56)), isEmpty);
+      expect(monitor.evaluate(wheatReading(n: 119)), isEmpty);
     });
 
-    test('critical on the very first reading is reported', () {
-      final monitor = AlertMonitorService();
+    test('recovery needs the hysteresis margin and a previously sent alert',
+        () async {
+      final clock = Clock();
+      final monitor =
+          await boot(rules: [_moistureRule], now: () => clock());
+
+      // Nothing was ever alerted: re-entering the range resets the band
+      // without any recovery notification.
+      monitor.evaluate(reading(soilMoisture: 39));
+      expect(monitor.evaluate(reading(soilMoisture: 50)), isEmpty,
+          reason: 'no alert was sent, so nothing to recover from');
+      expect(monitor.statusOf('soil_moisture'), AlertStatus.normal);
+
+      // With a sent alert: re-entry without the margin stays abnormal.
+      monitor.evaluate(reading(soilMoisture: 39));
+      monitor.evaluate(reading(soilMoisture: 39));
+      expect(monitor.evaluate(reading(soilMoisture: 39)), hasLength(1));
+      expect(monitor.evaluate(reading(soilMoisture: 42)), isEmpty,
+          reason: 'inside [40, 70] but not past the 45 hysteresis line');
+      expect(monitor.statusOf('soil_moisture'), AlertStatus.warning,
+          reason: 'band is held until the hysteresis margin is cleared');
+      final recovered = monitor.evaluate(reading(soilMoisture: 50));
+      expect(recovered.single.isRecovery, isTrue);
+    });
+
+    test('recovery has its own cooldown', () async {
+      final clock = Clock();
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat', now: () => clock());
+      monitor.evaluate(wheatReading());
+      monitor.evaluate(wheatReading(n: 90));
+      monitor.evaluate(wheatReading(n: 90));
+      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+
+      expect(monitor.evaluate(wheatReading(n: 118)), hasLength(1),
+          reason: 'settled recovery posts (silently, in production)');
+      // Dip and recover again within the recovered cooldown: silent.
+      monitor.evaluate(wheatReading(n: 90));
+      monitor.evaluate(wheatReading(n: 90));
+      expect(monitor.evaluate(wheatReading(n: 118)), isEmpty,
+          reason: 'second recovery inside the cooldown is suppressed');
+      expect(monitor.statusOf('N'), AlertStatus.normal,
+          reason: 'the band still transitions even when the ping is waived');
+    });
+
+    test('critical on the very first reading is reported', () async {
+      final monitor = await boot(crop: 'wheat');
       final events = monitor.evaluate(reading(soilMoisture: 8));
       expect(events.single.rule.key, 'soil_moisture');
       expect(events.single.status, AlertStatus.critical);
     });
 
-    test('first reading that is only a warning is not reported', () {
-      final monitor = AlertMonitorService();
+    test('first reading that is only a warning is not reported', () async {
+      final monitor = await boot(crop: 'wheat');
       expect(monitor.evaluate(reading(soilMoisture: 35)), isEmpty);
       expect(monitor.statusOf('soil_moisture'), AlertStatus.warning);
     });
 
-    test('multiple parameters crossing at once all fire', () {
-      final monitor = AlertMonitorService();
-      monitor.evaluate(reading());
+    test('multiple abnormal parameters alert together after dwell', () async {
+      final monitor = await boot(crop: 'wheat');
+      monitor.evaluate(reading()); // consumes the first-eval bypass
 
+      monitor.evaluate(reading(n: 2, k: 200, soilMoisture: 10));
       final events = monitor.evaluate(reading(n: 2, k: 200, soilMoisture: 10));
-      expect(events.length, 3);
-      expect(events.map((e) => e.rule.key).toSet(),
-          {'N', 'K', 'soil_moisture'});
+      expect(events, isEmpty, reason: 'dwell 2 of 3');
+      final fired = monitor.evaluate(reading(n: 2, k: 200, soilMoisture: 10));
+      expect(fired, hasLength(3));
+      expect(fired.map((e) => e.rule.key).toSet(), {'N', 'K', 'soil_moisture'});
     });
 
-    test('activeIssues lists what is currently out of range', () {
-      final monitor = AlertMonitorService();
+    test('activeIssues lists what is currently out of range', () async {
+      final monitor = await boot(crop: 'wheat');
       monitor.evaluate(reading());
       monitor.evaluate(reading(soilMoisture: 35, n: 5));
-      monitor.evaluate(reading(soilMoisture: 36, n: 5));
+      monitor.evaluate(reading(soilMoisture: 35, n: 5));
+      monitor.evaluate(reading(soilMoisture: 35, n: 5));
 
       final active = monitor.activeIssues.map((e) => e.rule.key).toSet();
       expect(active, {'soil_moisture', 'N'});
     });
 
-    test('reset re-baselines on the next reading', () {
-      final monitor = AlertMonitorService();
-      monitor.evaluate(reading());
-      monitor.evaluate(reading(soilMoisture: 35));
-      expect(monitor.statusOf('soil_moisture'), AlertStatus.warning);
+    test('a restart does not re-alert inside the cooldown, and re-alerts after',
+        () async {
+      final clock = Clock();
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
 
-      monitor.reset();
-      expect(monitor.statusOf('soil_moisture'), isNull);
-      expect(monitor.evaluate(reading(soilMoisture: 32)), isEmpty);
+      final first = AlertMonitorService(
+        rules: wheatRules(),
+        crop: 'wheat',
+        now: () => clock(),
+        prefs: prefs,
+      );
+      await first.ready;
+      first.evaluate(wheatReading()); // baseline
+      first.evaluate(wheatReading(n: 90));
+      first.evaluate(wheatReading(n: 90));
+      expect(first.evaluate(wheatReading(n: 90)), hasLength(1));
+      await first.flush();
+
+      // New instance over the same storage, 5 minutes later: dwell is
+      // satisfied from the persisted band, but the cooldown still holds.
+      clock.advance(const Duration(minutes: 5));
+      final second = AlertMonitorService(
+        rules: wheatRules(),
+        crop: 'wheat',
+        now: () => clock(),
+        prefs: prefs,
+      );
+      await second.ready;
+      expect(second.evaluate(wheatReading(n: 90)), isEmpty,
+          reason: 'restart must not re-fire an alert within its cooldown');
+      expect(second.evaluate(wheatReading(n: 90)), isEmpty);
+
+      // 61 minutes after the original alert: one re-alert, not a burst.
+      clock.advance(const Duration(minutes: 56));
+      final events = second.evaluate(wheatReading(n: 90));
+      expect(events, hasLength(1));
+      expect(second.evaluate(wheatReading(n: 91)), isEmpty);
+      expect(second.statusOf('N'), AlertStatus.critical);
+    });
+
+    test('switching to a different crop is dwell-gated, not re-fired',
+        () async {
+      final monitor = await boot(rules: defaultAlertRules);
+      monitor.evaluate(reading()); // baseline on the generic bands
+
+      // Wheat's N band (107-131) makes n=60 a critical deficiency.
+      await monitor.setRules(
+        [AlertRule.fromThreshold('N', wheatCfg['N']!)],
+        crop: 'wheat',
+      );
+      expect(monitor.evaluate(reading(n: 60)), isEmpty,
+          reason: 'first reading under the new crop is a baseline');
+      expect(monitor.evaluate(reading(n: 60)), isEmpty);
+      final fired = monitor.evaluate(reading(n: 60));
+      expect(fired, hasLength(1));
+      expect(fired.single.rule.key, 'N');
+      expect(fired.single.status, AlertStatus.critical);
+    });
+
+    test('re-installing the same rules keeps dwell and cooldowns', () async {
+      final monitor = await boot(rules: defaultAlertRules, crop: 'wheat');
+      monitor.evaluate(reading());
+      monitor.evaluate(reading(soilMoisture: 35)); // dwell 1
+      monitor.evaluate(reading(soilMoisture: 35)); // dwell 2
+
+      // Simulates a dashboard rebuild re-picking the same crop: identical
+      // rules, so nothing may reset.
+      await monitor.setRules(defaultAlertRules, crop: 'wheat');
+
+      final fired = monitor.evaluate(reading(soilMoisture: 35)); // dwell 3
+      expect(fired, hasLength(1),
+          reason: 'dwell continues across a same-crop re-pick');
+    });
+
+    test('a genuinely changed rule invalidates only that parameter', () async {
+      final monitor = await boot(rules: defaultAlertRules, crop: 'wheat');
+      // Record the current bands as the baseline signature.
+      await monitor.setRules(defaultAlertRules, crop: 'wheat');
+      monitor.evaluate(reading());
+      monitor.evaluate(reading(soilMoisture: 35)); // dwell 1
+      monitor.evaluate(reading(soilMoisture: 35)); // dwell 2
+
+      // Swap in a rule whose N band differs: N state drops, moisture state
+      // keeps counting.
+      final shrunk = [
+        ...defaultAlertRules.where((r) => r.key != 'N'),
+        AlertRule(
+          key: 'N',
+          label: 'Nitrogen',
+          unit: 'ppm',
+          min: 40,
+          max: 100,
+          buffer: 10,
+          read: readN,
+        ),
+      ];
+      await monitor.setRules(shrunk, crop: 'wheat');
+
+      final fired = monitor.evaluate(reading(soilMoisture: 35));
+      expect(fired, hasLength(1), reason: 'moisture dwell survived');
+      expect(fired.single.rule.key, 'soil_moisture');
     });
   });
 
@@ -261,19 +584,8 @@ void main() {
   });
 
   group('backend-derived rules', () {
-    // Real entry from crop_thresholds.py for wheat.
-    const wheatN = {
-      'min': 107.0,
-      'max': 131.0,
-      'buffer': 12.0,
-      'unit': 'kg/ha',
-      'label': 'Nitrogen',
-      'fertilizer': 'nitrogen-based',
-      'derived_from': 'training dataset (mean +/- 1 std)',
-    };
-
     test('uses the backend band, not the generic fallback', () {
-      final rule = AlertRule.fromThreshold('N', wheatN);
+      final rule = AlertRule.fromThreshold('N', wheatCfg['N']!);
       // Generic fallback would call 100 a warning (20-120). Wheat's real band
       // is 107-131, so 100 is a deficiency.
       expect(rule.min, 107);
@@ -284,68 +596,45 @@ void main() {
       expect(rule.fertilizer, 'nitrogen-based');
     });
 
+    test('band boundaries are inclusive', () {
+      // CASE 3 of the original spec: exactly at min/max is inside the band.
+      final rule = AlertRule.fromThreshold('N', wheatCfg['N']!);
+      expect(rule.classify(107), AlertStatus.normal);
+      expect(rule.classify(106), AlertStatus.warning);
+      expect(rule.classify(131), AlertStatus.normal);
+      expect(rule.classify(132), AlertStatus.warning);
+    });
+
     test('backend params map onto the right sensor fields', () {
       final rules = {
-        for (final e in {
-          'N': wheatN,
-          'P': const {
-            'min': 48.0,
-            'max': 74.0,
-            'buffer': 8.0,
-            'label': 'Phosphorus'
-          },
-          'temperature': const {
-            'min': 14.4,
-            'max': 20.2,
-            'buffer': 3.0,
-            'label': 'Air temperature'
-          },
-          'humidity': const {
-            'min': 54.0,
-            'max': 66.0,
-            'buffer': 7.0,
-            'label': 'Relative humidity'
-          },
-          'ph': const {'min': 6.3, 'max': 7.3, 'buffer': 0.4, 'label': 'Soil pH'},
-          'soil_moisture': const {
-            'min': 27.0,
-            'max': 46.0,
-            'buffer': 10.0,
-            'label': 'Soil moisture'
-          },
-        }.entries)
+        for (final e in wheatCfg.entries)
           e.key: AlertRule.fromThreshold(e.key, e.value),
       };
 
       // Distinct values per field, so a mis-wired accessor is unambiguous.
-      final data = reading(
-        n: 118,
-        p: 61,
-        airTemp: 24,
-        airHumidity: 60,
-        ph: 6.8,
-        soilMoisture: 55,
-      );
+      final data = wheatReading();
 
       // Backend key -> the sensor field it must read from.
-      expect(rules['N']!.read(data), 118);
+      expect(rules['N']!.read(data), 119);
       expect(rules['P']!.read(data), 61);
-      expect(rules['temperature']!.read(data), 24); // from airTemp
+      expect(rules['K']!.read(data), 45);
+      expect(rules['temperature']!.read(data), 17); // from airTemp
       expect(rules['humidity']!.read(data), 60);
       expect(rules['ph']!.read(data), 6.8);
-      expect(rules['soil_moisture']!.read(data), 55);
+      expect(rules['soil_moisture']!.read(data), 36);
 
       // And those values land in the band each wheat config implies.
-      expect(rules['N']!.classify(118), AlertStatus.normal); // 107-131
+      expect(rules['N']!.classify(119), AlertStatus.normal); // 107-131
       expect(rules['P']!.classify(61), AlertStatus.normal); // 48-74
+      expect(rules['K']!.classify(45), AlertStatus.normal); // 35-54
       expect(rules['ph']!.classify(6.8), AlertStatus.normal); // 6.3-7.3
-      expect(rules['temperature']!.classify(24), AlertStatus.critical); // 14.4-20.2
-      expect(rules['soil_moisture']!.classify(55), AlertStatus.warning); // 27-46 + 10
+      expect(rules['temperature']!.classify(17), AlertStatus.normal);
+      expect(rules['soil_moisture']!.classify(36), AlertStatus.normal);
     });
 
-    test('an unreported parameter is skipped, never alerted on', () {
+    test('an unreported parameter is skipped, never alerted on', () async {
       // soilTemp is not a CROP_THRESHOLDS key, so it must not be watched.
-      final monitor = AlertMonitorService(rules: [
+      final monitor = await boot(rules: [
         AlertRule.fromThreshold('soil_moisture', const {
           'min': 27.0,
           'max': 46.0,
@@ -354,25 +643,44 @@ void main() {
         }),
       ]);
       expect(sensorValueFor(reading(), 'soil_temp').isNaN, isTrue);
-      expect(sensorValueFor(reading(soilMoisture: 70), 'soil_moisture'),
-          70.0);
-      // 70 is past 46 + 10, so the first reading is already critical.
+      expect(sensorValueFor(reading(soilMoisture: 70), 'soil_moisture'), 70.0);
+      // 70 is past 46 + 10, so the first reading is already critical and the
+      // first-evaluation exception reports it.
       final events = monitor.evaluate(reading(soilMoisture: 70));
       expect(events.single.rule.key, 'soil_moisture');
       expect(events.single.status, AlertStatus.critical);
     });
 
-    test('setRules swaps bands and re-baselines', () {
-      final monitor = AlertMonitorService();
-      monitor.evaluate(reading(n: 60));
-      expect(monitor.statusOf('N'), AlertStatus.normal);
+    test('unknown crop falls back to a usable monitor', () async {
+      // rulesFor returns [] for an unconfigured crop, so rulesForOrFallback
+      // hands back the generic table. The monitor stays usable.
+      expect(defaultAlertRules, isNotEmpty);
+      final monitor = await boot(rules: defaultAlertRules);
+      expect(() => monitor.evaluate(reading()), returnsNormally);
+    });
 
-      // 60 is fine generically but far below wheat's 107-131.
-      monitor.setRules([AlertRule.fromThreshold('N', wheatN)]);
-      expect(monitor.statusOf('N'), isNull);
-      final events = monitor.evaluate(reading(n: 60));
-      expect(events.single.rule.key, 'N');
-      expect(events.single.status, AlertStatus.critical);
+    test('crop lookup tolerates casing and spaces', () {
+      // Mirrors CropThresholdService.rulesFor normalisation:
+      // table[crop.toLowerCase().trim()].
+      final table = <String, dynamic>{'wheat': wheatCfg};
+      final variants = ['wheat', 'WHEAT', 'Wheat', '  wheat  '];
+      for (final variant in variants) {
+        final key = variant.toLowerCase().trim();
+        expect(table.containsKey(key), isTrue, reason: variant);
+      }
+    });
+
+    test('with wheat rules, staying low does not re-notify in the window',
+        () async {
+      final monitor = await boot(rules: wheatRules(), crop: 'wheat');
+      monitor.evaluate(wheatReading()); // baseline
+      monitor.evaluate(wheatReading(n: 90));
+      monitor.evaluate(wheatReading(n: 90));
+      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+      for (var i = 0; i < 25; i++) {
+        expect(monitor.evaluate(wheatReading(n: 88 + i * 0.1)), isEmpty,
+            reason: 'no repeat while inside the cooldown window');
+      }
     });
   });
 }

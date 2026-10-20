@@ -8,7 +8,6 @@ import '../services/active_crop_service.dart';
 import '../services/alert_monitor_service.dart';
 import '../services/crop_threshold_service.dart';
 import '../services/notification_history_service.dart';
-import '../services/notification_service.dart';
 import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
 import 'sensors_screen.dart';
@@ -101,10 +100,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   StreamSubscription<SensorData>? _subscription;
   String _activeCrop = 'wheat';
 
-  // Raises a system notification whenever a reading crosses a threshold
-  // band. Lives on this screen because it is the one place already holding
-  // the live sensor stream, so alerts run for every tab from one place.
-  final AlertMonitorService _alertMonitor = AlertMonitorService();
+  // Long-lived threshold monitor (see AlertMonitorService): persists alert
+  // state per (crop, parameter, direction), applies dwell/cooldown/hysteresis,
+  // and owns notification delivery. The app-level singleton is used so state
+  // survives dashboard rebuilds.
+  final AlertMonitorService _alertMonitor = AlertMonitorService.instance;
   final CropThresholdService _thresholds = CropThresholdService();
 
   @override
@@ -146,7 +146,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadThresholds({bool forceRefresh = false}) async {
     await _thresholds.load(forceRefresh: forceRefresh);
     if (!mounted) return;
-    _alertMonitor.setRules(_thresholds.rulesForOrFallback(_activeCrop));
+    await _alertMonitor
+        .setRules(_thresholds.rulesForOrFallback(_activeCrop), crop: _activeCrop);
   }
 
   Future<void> _setActiveCrop(String crop) async {
@@ -157,12 +158,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await _loadThresholds();
   }
 
+  // The monitor itself decides what is worth a notification (dwell,
+  // cooldown, hysteresis persist across rebuilds inside the singleton); this
+  // only forwards the reading. Crop identity is known to the monitor via
+  // setRules above.
   void _checkThresholds(SensorData data) {
-    final events = _alertMonitor.evaluate(data);
-    if (events.isEmpty) return;
-    // Crop comes from here because AlertEvent cannot carry it; it is prefixed
-    // onto the notification title and stored on the history record.
-    NotificationService.instance.showAll(events, crop: _activeCrop);
+    _alertMonitor.onReading(data);
   }
 
   @override

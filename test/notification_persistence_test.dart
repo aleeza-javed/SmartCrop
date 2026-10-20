@@ -22,7 +22,7 @@ final _shown = <MethodCall>[];
 final _history = NotificationHistoryService.instance;
 
 SensorData reading({
-  double n = 118,
+  double n = 119,
   double p = 61,
   double k = 45,
   double ph = 6.8,
@@ -98,12 +98,9 @@ List<AlertRule> wheatRules() => [
         AlertRule.fromThreshold(e.key, e.value),
     ];
 
-/// Exactly what dashboard_screen.dart::_checkThresholds does.
-Future<void> run(AlertMonitorService m, SensorData d) async {
-  final events = m.evaluate(d);
-  if (events.isEmpty) return;
-  await NotificationService.instance.showAll(events, crop: 'wheat');
-}
+/// The production pipeline: the monitor evaluates and posts; crop identity
+/// comes from setRules via the monitor's own state.
+Future<void> run(AlertMonitorService m, SensorData d) => m.onReading(d);
 
 int get _shownCount => _shown.where((c) => c.method == 'show').length;
 
@@ -111,6 +108,9 @@ Future<List<dynamic>> stored() async =>
     jsonDecode((await SharedPreferences.getInstance())
         .getString(NotificationHistoryService.storageKey) ??
         '[]') as List<dynamic>;
+
+Future<AlertMonitorService> wheatMonitor() async =>
+    AlertMonitorService(rules: wheatRules(), crop: 'wheat');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -148,13 +148,18 @@ void main() {
   });
 
   test('one shown notification produces exactly one record', () async {
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     await run(m, reading());
-    expect(_shownCount, 0);
+    expect(_shownCount, 0, reason: 'healthy baseline, silent');
     expect(await stored(), isEmpty);
 
+    // The monitor requires 3 consecutive abnormal readings (dwell).
     await run(m, reading(n: 90));
-    expect(_shownCount, 1, reason: 'one tray notification');
+    expect(_shownCount, 0, reason: 'dwell 1 of 3');
+
+    await run(m, reading(n: 90));
+    await run(m, reading(n: 90));
+    expect(_shownCount, 1, reason: 'dwell satisfied: one tray notification');
     final saved = await stored();
     expect(saved.length, 1, reason: 'one history record');
     expect((saved.single as Map)['parameter'], 'N');
@@ -163,9 +168,11 @@ void main() {
   });
 
   test('a batch of two produces two records and two notifications', () async {
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     await run(m, reading());
-    // N low and soil moisture high in the same reading.
+    // N low and soil moisture high in the same reading, three times over.
+    await run(m, reading(n: 90, soilMoisture: 80));
+    await run(m, reading(n: 90, soilMoisture: 80));
     await run(m, reading(n: 90, soilMoisture: 80));
 
     expect(_shownCount, 2);
@@ -176,13 +183,16 @@ void main() {
   });
 
   test('a same-band repeat is neither shown nor saved', () async {
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     await run(m, reading());
+    await run(m, reading(n: 90));
+    await run(m, reading(n: 90));
     await run(m, reading(n: 90));
     expect(_shownCount, 1);
     final after = (await stored()).length;
 
-    // Still in the same band, many times over.
+    // Still low afterwards, many times over: dwell is satisfied but the
+    // 60-minute cooldown keeps everything quiet.
     for (var i = 0; i < 30; i++) {
       await run(m, reading(n: 88 + i * 0.1));
     }
@@ -192,7 +202,7 @@ void main() {
   });
 
   test('an all-zero reading is never shown or saved', () async {
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     const zero = SensorData(
       airHumidity: 0,
       airTemp: 0,
@@ -213,13 +223,32 @@ void main() {
     expect(await stored(), isEmpty);
   });
 
+  test('a partly-zero probe alerts nothing but healthy probes still run',
+      () async {
+    final m = await wheatMonitor();
+    await run(m, reading());
+    // Only N dead: N must be skipped, moisture still observed (dwell).
+    await run(m, reading(n: 0, soilMoisture: 80));
+    await run(m, reading(n: 0, soilMoisture: 80));
+    await run(m, reading(n: 0, soilMoisture: 80));
+
+    final saved = await stored();
+    expect(saved, hasLength(1));
+    expect((saved.single as Map)['parameter'], 'soil_moisture',
+        reason: 'the dead probe is never the subject of an alert');
+  });
+
   test('a recovery is shown and saved with direction recovered', () async {
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     await run(m, reading());
     await run(m, reading(n: 90));
+    await run(m, reading(n: 90));
+    await run(m, reading(n: 90));
+    // 118 is back inside 107-131 but past the hysteresis line (113+).
     await run(m, reading(n: 118));
 
     final saved = await stored();
+    expect(saved, hasLength(2), reason: 'the alert and then the recovery');
     final rec = saved.first as Map;
     expect(rec['direction'], 'recovered');
     expect(rec['severity'], 'normal');
@@ -232,8 +261,10 @@ void main() {
     svc.enabled = false;
     addTearDown(() => svc.enabled = true);
 
-    final m = AlertMonitorService(rules: wheatRules());
+    final m = await wheatMonitor();
     await run(m, reading());
+    await run(m, reading(n: 90));
+    await run(m, reading(n: 90));
     await run(m, reading(n: 90));
 
     expect(_shownCount, 0);
