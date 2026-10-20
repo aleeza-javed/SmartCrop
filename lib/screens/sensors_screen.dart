@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/sensor_data.dart';
 import '../services/crop_api_service.dart';
+import '../services/post_throttler.dart';
 import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
 import 'device_pairing_screen.dart';
@@ -19,6 +20,7 @@ class SensorsTab extends StatefulWidget {
 
 class _SensorsTabState extends State<SensorsTab> {
   final SensorService _sensorService = SensorService();
+  final PostThrottler _alerts = PostThrottler();
   SensorData? _sensorData;
   StreamSubscription<SensorData>? _subscription;
   int _alertCount = 0;
@@ -36,9 +38,18 @@ class _SensorsTabState extends State<SensorsTab> {
     _fetchAlertCount(null);
   }
 
+  /// One `/monitor` post per 5s at most, deduped by payload signature, so
+  /// the 5s ESP32 cadence no longer reaches the backend per sample.
   Future<void> _fetchAlertCount(SensorData? data) async {
     final d = data ?? _sensorData;
     if (d == null) return;
+    _alerts.run(
+      '${widget.crop}|${SensorService.signatureOf(d)}',
+      () => _postMonitor(d),
+    );
+  }
+
+  Future<void> _postMonitor(SensorData d) async {
     try {
       final current = {
         'N': d.n,
@@ -70,6 +81,7 @@ class _SensorsTabState extends State<SensorsTab> {
   @override
   void dispose() {
     _subscription?.cancel();
+    _alerts.dispose();
     super.dispose();
   }
 

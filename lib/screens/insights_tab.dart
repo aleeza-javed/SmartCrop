@@ -6,6 +6,8 @@ import '../models/sensor_data.dart';
 import '../models/weather_model.dart';
 import '../services/crop_api_service.dart';
 import '../services/crop_tracking_service.dart';
+import '../services/post_throttler.dart';
+import '../services/sensor_service.dart';
 import '../services/weather_service.dart';
 import '../services/location_service.dart';
 import '../theme/app_colors.dart';
@@ -32,6 +34,7 @@ class InsightsTab extends StatefulWidget {
 class _InsightsTabState extends State<InsightsTab> {
   int _alertCount = 0;
   bool _loadingAlerts = false;
+  final PostThrottler _alerts = PostThrottler();
 
   WeatherData? _weather;
   bool _loadingWeather = false;
@@ -166,35 +169,42 @@ class _InsightsTabState extends State<InsightsTab> {
   /// disagree: the badge is literally the number of nutrients that screen will
   /// offer advice for. Nutrients with no reading are excluded by the backend,
   /// because "sensor not reporting" is not an action item.
+  /// At most one `/fertilizer` post per 5s, deduped by (crop, payload)
+  /// signature — sensor samples keep arriving while the tab is open.
   Future<void> _fetchAlertCount() async {
     final data = widget.sensorData;
 
     if (data == null) return;
 
-    setState(() {
-      _loadingAlerts = true;
-    });
+    _alerts.run(
+      '${widget.crop}|${SensorService.signatureOf(data)}',
+      () async {
+        setState(() {
+          _loadingAlerts = true;
+        });
 
-    try {
-      final report = await CropApiService.getFertilizerReport(
-        crop: widget.crop,
-        npk: {'N': data.n, 'P': data.p, 'K': data.k},
-        current: data.toMonitorValues(),
-      );
+        try {
+          final report = await CropApiService.getFertilizerReport(
+            crop: widget.crop,
+            npk: {'N': data.n, 'P': data.p, 'K': data.k},
+            current: data.toMonitorValues(),
+          );
 
-      if (!mounted) return;
+          if (!mounted) return;
 
-      setState(() {
-        _alertCount = report.summary.requiredCount;
-        _loadingAlerts = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
+          setState(() {
+            _alertCount = report.summary.requiredCount;
+            _loadingAlerts = false;
+          });
+        } catch (_) {
+          if (!mounted) return;
 
-      setState(() {
-        _loadingAlerts = false;
-      });
-    }
+          setState(() {
+            _loadingAlerts = false;
+          });
+        }
+      },
+    );
   }
 
   Future<void> _fetchWeather() async {
@@ -244,13 +254,16 @@ class _InsightsTabState extends State<InsightsTab> {
   ) {
     super.didUpdateWidget(oldWidget);
 
-    if (oldWidget.crop != widget.crop) {
+    if (oldWidget.crop != widget.crop ||
+        oldWidget.sensorData != widget.sensorData) {
       _fetchAlertCount();
     }
+  }
 
-    if (oldWidget.sensorData != widget.sensorData) {
-      _fetchAlertCount();
-    }
+  @override
+  void dispose() {
+    _alerts.dispose();
+    super.dispose();
   }
 
   @override
