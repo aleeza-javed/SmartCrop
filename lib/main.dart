@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'firebase_options.dart';
+import 'services/alert_monitor_service.dart';
 import 'services/notification_service.dart';
 import 'theme/app_theme.dart';
 import 'screens/notifications_screen.dart';
@@ -27,6 +30,13 @@ void main() async {
       MaterialPageRoute(builder: (_) => const NotificationsScreen()),
     ),
   );
+
+  // One long-lived sensor listener: evaluates threshold alerts, records
+  // readings (single write-back path) and mirrors the newest sample for the
+  // dashboard via AlertMonitorService.instance.sensorData. Starts before
+  // runApp so a reading that arrives during the splash is not missed.
+  unawaited(AlertMonitorService.instance.start());
+
   runApp(const SmartCropApp());
 }
 

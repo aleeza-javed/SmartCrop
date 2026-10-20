@@ -3,13 +3,13 @@
 //
 // The flutter_local_notifications platform channel is mocked, so no real
 // notification is ever posted.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_test/flutter_test.dart';import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_crop/models/alert_rule.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
@@ -269,5 +269,93 @@ void main() {
 
     expect(_shownCount, 0);
     expect(await stored(), isEmpty);
+  });
+
+  group('stream pipeline (the path main.dart starts once)', () {
+    late StreamController<SensorData> controller;
+
+    setUp(() => controller = StreamController<SensorData>());
+
+    tearDown(() async {
+      if (!controller.isClosed) await controller.close();
+    });
+
+    Future<AlertMonitorService> startPipeline() async {
+      final m = await wheatMonitor();
+      await m.start(sensorStream: controller.stream);
+      return m;
+    }
+
+    test('mirrors every emission for the UI and evaluates distinct ones',
+        () async {
+      final m = await startPipeline();
+
+      // Healthy baseline consumes the first-evaluation exception.
+      controller.add(reading());
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      controller.add(reading(n: 90));
+      await pumpEventQueue();
+      expect(m.sensorData.value?.n, 90, reason: 'UI mirror is live');
+
+      // Identical snapshot republished: newest pending sample is the same,
+      // so the evaluator has nothing new to say.
+      controller.add(reading(n: 90));
+      await pumpEventQueue();
+      expect(m.sensorData.value?.n, 90);
+      await m.evaluatePending();      controller.add(reading(n: 91));
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      expect(_shownCount, 0, reason: 'dwell 2 of 3');
+    });
+
+    test('fires once after three distinct abnormal evaluations', () async {
+      final m = await startPipeline();
+
+      controller.add(reading()); // baseline consumes the bypass
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      controller.add(reading(n: 90));
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      controller.add(reading(n: 91));
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      controller.add(reading(n: 92));
+      await pumpEventQueue();
+      await m.evaluatePending();
+      expect(_shownCount, 1,
+          reason: 'dwell satisfied: exactly one tray notification');
+      await pumpEventQueue();
+      expect((await stored()), hasLength(1));
+
+      // Subsequent distinct-but-still-low samples fall under the cooldown.
+      controller.add(reading(n: 93));
+      await pumpEventQueue();
+      await m.evaluatePending();
+      expect(_shownCount, 1, reason: 'cooldown holds');
+    });
+
+    test('stops without evaluated side effects after stop()', () async {
+      final m = await startPipeline();
+
+      controller.add(reading()); // baseline, so a later bypass cannot fire
+      await pumpEventQueue();
+      await m.evaluatePending();
+
+      m.stop();
+
+      controller.add(reading(n: 90));
+      await pumpEventQueue();
+      expect(m.sensorData.value?.n, 119,
+          reason: 'detached: the notifier no longer moves');
+      await m.evaluatePending();
+      expect(_shownCount, 0);
+    });
   });
 }

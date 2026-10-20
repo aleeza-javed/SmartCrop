@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/alert_rule.dart';
 import '../models/sensor_data.dart';
+import 'active_crop_service.dart';
 import 'notification_service.dart';
+import 'sensor_service.dart';
 
 /// How long the same (crop, parameter, direction) condition stays quiet
 /// after a notification. A field sitting out of range for a week gets one
@@ -179,6 +181,115 @@ class AlertMonitorService {
       // Degraded but runnable: evaluation proceeds with in-memory state.
       debugPrint('AlertMonitorService: loading persisted state failed: $e');
     }
+  }
+
+  /// How long the raw sensor stream is allowed to pile up before the newest
+  /// sample is evaluated. The ESP32 republishes roughly every 5 seconds and
+  /// the publishing rate is beyond our control; the debounce turns the
+  /// bursty stream into at most one state-machine run per interval, and
+  /// identical snapshots are skipped entirely (see [evaluatePending]).
+  static const Duration evaluationDebounce = Duration(seconds: 3);
+
+  /// UI-facing mirror of the last raw reading the stream delivered.
+  ///
+  /// Screens only watch this (and call [start] once from `main.dart`) - this
+  /// service is the single listener that evaluates and records readings, so
+  /// a dashboard rebuild can no longer spawn duplicate alert paths.
+  final ValueNotifier<SensorData?> sensorData = ValueNotifier(null);
+
+  Timer? _evalTimer;
+  StreamSubscription<SensorData>? _subscription;
+  SensorService? _sensorService;
+  SensorData? _pending;
+  String? _lastEvaluatedSignature;
+
+  /// Starts consuming the live sensor stream. Idempotent.
+  ///
+  /// In production `main.dart` calls this once, unawaited; nothing is
+  /// evaluated until the dashboard has mounted and supplied the active
+  /// crop's bands via [setRules] (the 3-reading dwell makes that very short
+  /// window benign, and a differing rule set invalidates whatever was
+  /// judged against the defaults).
+  ///
+  /// Tests inject [sensorStream] so no Firebase connection is needed.
+  Future<void> start({Stream<SensorData>? sensorStream}) async {
+    if (_subscription != null) return;
+    try {
+      _sensorService = SensorService();
+    } catch (e) {
+      // Without Firebase there is nothing to record or mirror; keep the
+      // process usable (e.g. widget tests).
+      debugPrint('AlertMonitorService: SensorService unavailable: $e');
+    }
+
+    try {
+      final crop = await ActiveCropService.getActiveCrop();
+      // Seeded early so the (single) write-back path files history under the
+      // crop the user last picked, even before the dashboard mounts.
+      if (_crop.isEmpty) _crop = crop;
+    } catch (e) {
+      debugPrint('AlertMonitorService: active crop load failed: $e');
+    }
+
+    final stream = sensorStream ?? _sensorService?.sensorDataStream();
+    if (stream == null) {
+      debugPrint('AlertMonitorService: no sensor stream available');
+      return;
+    }
+    _subscription = stream.listen(
+      _ingest,
+      onError: (Object e) =>
+          debugPrint('AlertMonitorService: sensor stream error: $e'),
+    );
+  }
+
+  /// Detaches from the sensor stream. Only used by tests.
+  void stop() {
+    _subscription?.cancel();
+    _subscription = null;
+    _evalTimer?.cancel();
+    _evalTimer = null;
+    _pending = null;
+  }
+
+  /// Newest sample wins: throttle the stream into one evaluation per
+  /// [evaluationDebounce], while the UI mirror stays live.
+  void _ingest(SensorData data) {
+    sensorData.value = data;
+    _pending = data;
+    _evalTimer?.cancel();
+    _evalTimer = Timer(evaluationDebounce, _flushPending);
+  }
+
+  void _flushPending() {
+    unawaited(evaluatePending());
+  }
+
+  /// Runs the state machine once for the newest pending sample, or nothing
+  /// when that sample is byte-identical to the last evaluated one.
+  ///
+  /// The single write-back to Firebase (via [SensorService.recordReading])
+  /// happens here too: exactly one writer, driven by the one listener.
+  @visibleForTesting
+  Future<void> evaluatePending() async {
+    final data = _pending;
+    if (data == null) return;
+    _pending = null;
+
+    final signature = SensorService.signatureOf(data);
+    if (signature == _lastEvaluatedSignature) return;
+    _lastEvaluatedSignature = signature;
+
+    try {
+      final service = _sensorService;
+      if (service != null) {
+        await service.recordReading(data, crop: _crop.isEmpty ? 'unknown' : _crop);
+      }
+    } catch (e) {
+      // Recording must never break alerting.
+      debugPrint('AlertMonitorService: recording reading failed: $e');
+    }
+    await onReading(data);
   }
 
   /// Installs the active crop's rule table.

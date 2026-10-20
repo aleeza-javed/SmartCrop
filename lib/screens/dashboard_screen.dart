@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,7 +7,6 @@ import '../services/active_crop_service.dart';
 import '../services/alert_monitor_service.dart';
 import '../services/crop_threshold_service.dart';
 import '../services/notification_history_service.dart';
-import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
 import 'sensors_screen.dart';
 import 'insights_tab.dart';
@@ -95,15 +93,13 @@ const List<String> _kCropApiNames = [
 
 class _DashboardScreenState extends State<DashboardScreen> {
   int _selectedTab = 0;
-  final SensorService _sensorService = SensorService();
   SensorData? _sensorData;
-  StreamSubscription<SensorData>? _subscription;
   String _activeCrop = 'wheat';
 
   // Long-lived threshold monitor (see AlertMonitorService): persists alert
-  // state per (crop, parameter, direction), applies dwell/cooldown/hysteresis,
-  // and owns notification delivery. The app-level singleton is used so state
-  // survives dashboard rebuilds.
+  // state per (crop, parameter, direction), applies dwell/cooldown/hysteresis
+  // and owns notification delivery *and* the single Firebase write-back.
+  // `main.dart` starts it once; the screen only watches [sensorData] for UI.
   final AlertMonitorService _alertMonitor = AlertMonitorService.instance;
   final CropThresholdService _thresholds = CropThresholdService();
 
@@ -117,23 +113,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _init();
   }
 
-  /// Thresholds are resolved before the sensor stream starts, so the very
-  /// first reading is already compared against the active crop's real bands
-  /// rather than the generic fallback.
   Future<void> _init() async {
+    // Live readings arrive via the monitor's notifier; no screen-owned
+    // stream subscription, so a rebuild cannot duplicate evaluation or
+    // write-back paths.
+    _alertMonitor.sensorData.addListener(_onSensorUpdate);
     await _loadActiveCrop();
     await _loadThresholds();
     // Seed the badge from storage so a relaunch shows the right count before
     // any new alert fires.
     await NotificationHistoryService.instance.refreshUnreadCount();
-    if (!mounted) return;
-    _subscription = _sensorService.sensorDataStream().listen((data) {
-      if (mounted) {
-        setState(() => _sensorData = data);
-        _sensorService.recordReading(data, crop: _activeCrop);
-      }
-      _checkThresholds(data);
-    });
+  }
+
+  void _onSensorUpdate() {
+    final data = _alertMonitor.sensorData.value;
+    if (!mounted || data == null) return;
+    setState(() => _sensorData = data);
   }
 
   Future<void> _loadActiveCrop() async {
@@ -158,17 +153,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await _loadThresholds();
   }
 
-  // The monitor itself decides what is worth a notification (dwell,
-  // cooldown, hysteresis persist across rebuilds inside the singleton); this
-  // only forwards the reading. Crop identity is known to the monitor via
-  // setRules above.
-  void _checkThresholds(SensorData data) {
-    _alertMonitor.onReading(data);
-  }
-
   @override
   void dispose() {
-    _subscription?.cancel();
+    _alertMonitor.sensorData.removeListener(_onSensorUpdate);
     super.dispose();
   }
 

@@ -44,7 +44,7 @@ class SensorService {
     bool writeLatest = true,
     DateTime? recordedAt,
   }) async {
-    final signature = _signatureOf(data);
+    final signature = signatureOf(data);
     if (signature == _lastRecordedSignature) return null;
     _lastRecordedSignature = signature;
 
@@ -111,7 +111,9 @@ class SensorService {
         pH: 0,
       );
 
-  static String _signatureOf(SensorData data) => [
+  /// Canonical snapshot of a reading: two samples that name the same values
+  /// in every watched field are considered identical.
+  static String signatureOf(SensorData data) => [
         data.n,
         data.p,
         data.k,
