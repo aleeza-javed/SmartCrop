@@ -33,15 +33,18 @@ class SensorService {
     return SensorData.fromJson(data);
   }
 
-  /// Persists [data] to the current/latest sensor location and archives the
-  /// same reading under `sensor_history/{crop}/{date}/{readingId}`.
+  /// Archives [data] under `sensor_history/{crop}/{date}/{readingId}`.
   ///
-  /// Repeated calls with an identical reading are ignored, so this can safely
-  /// be invoked from the live sensor stream without feedback loops.
+  /// The app never re-publishes readings to the live latest path: the ESP32
+  /// already writes those root fields every 5s, so a write-back here would
+  /// only echo the device. `AlertMonitorService.evaluatePending` is the sole
+  /// caller, and repeated identical readings are ignored.
+  ///
+  /// Returns the new reading id, or null when the reading was a duplicate of
+  /// the one just archived.
   Future<String?> recordReading(
     SensorData data, {
     required String crop,
-    bool writeLatest = true,
     DateTime? recordedAt,
   }) async {
     final signature = signatureOf(data);
@@ -61,12 +64,6 @@ class SensorService {
       'crop': _normalizeCrop(crop),
       'timestamp': when.toUtc().toIso8601String(),
     });
-
-    if (writeLatest) {
-      // update() (not set()) so any extra fields the device writes alongside
-      // the readings are preserved.
-      await _ref.update(data.toJson());
-    }
     return id;
   }
 

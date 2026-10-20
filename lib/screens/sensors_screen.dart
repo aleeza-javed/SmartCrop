@@ -31,7 +31,9 @@ class _SensorsTabState extends State<SensorsTab> {
     _subscription = _sensorService.sensorDataStream().listen((data) {
       if (mounted) {
         setState(() => _sensorData = data);
-        _sensorService.recordReading(data, crop: widget.crop);
+        // History archiving is owned by AlertMonitorService (single writer);
+        // this screen only mirrors the reading and keeps its alert badge
+        // fresh.
         _fetchAlertCount(data);
       }
     });
