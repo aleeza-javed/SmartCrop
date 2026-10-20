@@ -182,6 +182,9 @@ void main() {
     await run(m, reading(n: 90));
     await run(m, reading(n: 90));
     expect(_shownCount, 1, reason: 'dwell satisfied: one tray notification');
+    final shown = _shown.where((c) => c.method == 'show').single;
+    expect(shown.arguments['body'],
+        'Wheat: Nitrogen is low (90 kg/ha). Acceptable range: 107-131 kg/ha.');
     final saved = await stored();
     expect(saved.length, 1, reason: 'one history record');
     expect((saved.single as Map)['parameter'], 'N');

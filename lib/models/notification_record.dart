@@ -67,9 +67,12 @@ class NotificationRecord {
 
   /// Builds a record from the event that produced a tray notification.
   ///
-  /// Direction is derived here rather than read off the event because
-  /// `AlertEvent._isLow` is library-private; `rule.min` is public and is the
-  /// same comparison.
+  /// Direction is derived here rather than read off the event;
+  /// [AlertEvent.isLow] is public and is the same comparison.
+  ///
+  /// Copy states the crop, the parameter, which way it went (low/high),
+  /// the measured value and the acceptable range:
+  /// `Wheat: Nitrogen is low (90 kg/ha). Acceptable range: 107-131 kg/ha.`
   factory NotificationRecord.fromEvent(
     AlertEvent event, {
     String? crop,
@@ -86,7 +89,7 @@ class NotificationRecord {
       id: '${event.at.microsecondsSinceEpoch}-${rule.key}',
       // Prefix the crop so a user with several fields can tell them apart.
       title: label.isEmpty ? event.title : '$label · ${event.title}',
-      body: event.recommendation,
+      body: _bodyFor(event, label),
       crop: label,
       parameter: rule.key,
       parameterLabel: rule.label,
@@ -98,6 +101,22 @@ class NotificationRecord {
       idealMax: rule.max,
       timestamp: event.at,
     );
+  }
+
+  /// Notification body. Recovery wording keeps the decision-support tone;
+  /// alert wording is factual: direction, measured value, accepted range.
+  static String _bodyFor(AlertEvent event, String cropPrefix) {
+    final rule = event.rule;
+    final prefix = cropPrefix.isEmpty ? '' : '$cropPrefix: ';
+    if (event.isRecovery) {
+      return '$prefix${rule.label} is back within its acceptable range.';
+    }
+    final unit = rule.unit.isEmpty ? '' : ' ${rule.unit}';
+    final measured = '${_trim(event.value)}$unit';
+    final range = '${_trim(rule.min)}-${_trim(rule.max)}$unit';
+    final direction = event.isLow ? 'low' : 'high';
+    return '$prefix${rule.label} is $direction ($measured). '
+        'Acceptable range: $range.';
   }
 
   /// True for a parameter that went back inside its acceptable range.

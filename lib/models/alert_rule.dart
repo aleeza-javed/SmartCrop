@@ -29,11 +29,6 @@ extension AlertStatusX on AlertStatus {
       };
 }
 
-/// Parameters that map onto a nitrogen/phosphorus/potassium fertilizer, used
-/// to pick the right advisory wording. Matches the `param in ("N", "P", "K")`
-/// branch in the backend's `build_alerts_and_recommendations`.
-const Set<String> _fertilizerParams = {'N', 'P', 'K'};
-
 /// Reads a backend-named parameter out of a [SensorData].
 ///
 /// The keys match `CROP_THRESHOLDS` in `crop_thresholds.py` and the `current`
@@ -87,8 +82,9 @@ class AlertRule {
   /// Builds a rule from one entry of `CROP_THRESHOLDS` as served by
   /// `GET /monitor/config`.
   ///
-  /// The `fertilizer` field is absent on non-nutrient parameters, which is how
-  /// the recommendation wording knows whether to suggest a fertilizer.
+  /// The `fertilizer` field is absent on non-nutrient parameters. It is no
+  /// longer used for wording (notification copy is generic in
+  /// `NotificationRecord`), but it stays part of the backend contract.
   factory AlertRule.fromThreshold(String key, Map<String, dynamic> cfg) {
     double read(SensorData d) => sensorValueFor(d, key);
     return AlertRule(
@@ -223,44 +219,18 @@ class AlertEvent {
   bool get isEscalation =>
       status.isAbnormal && (previous == null || status.weight > previous!.weight);
 
-  /// Notification body: the recommendation only.
-  ///
-  /// Deliberately states neither the measured reading nor the acceptable
-  /// range, so the user is told what to do rather than what the sensor said.
-  /// Wording follows the monitoring engine's decision-support tone and makes
-  /// no dosage claim, because the project has no validated dosage model.
-  String get recommendation {
-    if (isRecovery) {
-      return '${rule.label} is back within its acceptable range.';
-    }
-    if (!status.isAbnormal) {
-      return '${rule.label} is within its acceptable range.';
-    }
-
-    final low = _isLow;
-    if (_fertilizerParams.contains(rule.key)) {
-      final nutrient = rule.fertilizer ?? 'nutrient';
-      return low
-          ? '${rule.label} is below its acceptable range. Inspect the soil and '
-              'consider an appropriate $nutrient fertilizer after field '
-              'assessment.'
-          : '${rule.label} is above its acceptable range. Avoid applying more '
-              'and inspect field conditions.';
-    }
-
-    return low
-        ? '${rule.label} is below its acceptable range. Inspect field '
-            'conditions and review water management / irrigation after field '
-            'assessment.'
-        : '${rule.label} is above its acceptable range. Inspect field '
-            'conditions and review drainage / water management.';
-  }
+  /// Whether this event was caused by being under [AlertRule.min] (as
+  /// opposed to over [AlertRule.max]). Only meaningful while the status is
+  /// abnormal.
+  bool get isLow => value < rule.min;
 
   /// Notification title: which parameter, and which way it went wrong.
+  ///
+  /// The full text the user sees (crop prefix, measured value, acceptable
+  /// range) is built by `NotificationRecord.fromEvent`, which also knows the
+  /// active crop.
   String get title {
     if (isRecovery) return '${rule.label} recovered';
     return '${rule.label} ${status.label.toLowerCase()}';
   }
-
-  bool get _isLow => value < rule.min;
 }

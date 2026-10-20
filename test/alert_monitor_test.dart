@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_crop/models/alert_rule.dart';
+import 'package:smart_crop/models/notification_record.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
 
@@ -495,92 +496,100 @@ void main() {
     });
   });
 
-  group('AlertEvent text', () {
-    AlertEvent eventFor(String key, Map<String, dynamic> cfg, double value,
-        {AlertStatus? status, AlertStatus? previous}) {
+  group('notification copy', () {
+    // Real wheat N/P/K/units, verbatim from crop_thresholds.py.
+    const wheatNitrogen = {
+      'min': 107.0,
+      'max': 131.0,
+      'buffer': 12.0,
+      'unit': 'kg/ha',
+      'label': 'Nitrogen',
+      'fertilizer': 'nitrogen-based',
+    };
+    const wheatPotassium = {
+      'min': 35.0,
+      'max': 54.0,
+      'buffer': 5.0,
+      'unit': 'kg/ha',
+      'label': 'Potassium',
+      'fertilizer': 'potassium-based',
+    };
+    const moistureCfg = {
+      'min': 27.0,
+      'max': 46.0,
+      'buffer': 10.0,
+      'unit': '%',
+      'label': 'Soil moisture',
+    };
+
+    NotificationRecord recordFor(String key, Map<String, dynamic> cfg,
+        double value,
+        {String? crop, AlertStatus? status, AlertStatus? previous}) {
       final rule = AlertRule.fromThreshold(key, cfg);
-      return AlertEvent(
+      final event = AlertEvent(
         rule: rule,
         value: value,
         status: status ?? rule.classify(value),
         previous: previous ?? AlertStatus.normal,
         at: DateTime(2026),
       );
+      return NotificationRecord.fromEvent(event, crop: crop);
     }
 
-    test('low nitrogen gives a recommendation, not a reading', () {
-      final e = eventFor('N', const {
-        'min': 107.0,
-        'max': 131.0,
-        'buffer': 12.0,
-        'unit': 'kg/ha',
-        'label': 'Nitrogen',
-        'fertilizer': 'nitrogen-based',
-      }, 40);
-
-      expect(e.title, 'Nitrogen critical');
-      expect(e.recommendation,
-          'Nitrogen is below its acceptable range. Inspect the soil and '
-          'consider an appropriate nitrogen-based fertilizer after field '
-          'assessment.');
-
-      // The measured value and the band must not appear in the text.
-      expect(e.recommendation, isNot(contains('40')));
-      expect(e.recommendation, isNot(contains('107')));
-      expect(e.recommendation, isNot(contains('kg/ha')));
+    test('a low reading says the crop, direction, value and range', () {
+      final record = recordFor('N', wheatNitrogen, 40, crop: 'wheat');
+      // 40 is past 107 - 12, so it escalated to critical.
+      expect(record.title, 'Wheat · Nitrogen critical');
+      expect(record.body,
+          'Wheat: Nitrogen is low (40 kg/ha). Acceptable range: '
+          '107-131 kg/ha.');
+      expect(record.direction, 'low');
+      expect(record.crop, 'Wheat');
     });
 
-    test('high potassium advises against more application', () {
-      final e = eventFor('K', const {
-        'min': 35.0,
-        'max': 54.0,
-        'buffer': 5.0,
-        'unit': 'kg/ha',
-        'label': 'Potassium',
-        'fertilizer': 'potassium-based',
-      }, 70);
-
-      // 70 is past 54 + 5, so it is critical rather than a warning.
-      expect(e.title, 'Potassium critical');
-      expect(e.recommendation,
-          'Potassium is above its acceptable range. Avoid applying more and '
-          'inspect field conditions.');
-      expect(e.recommendation, isNot(contains('70')));
+    test('a high reading mirrors the wording', () {
+      final record = recordFor('K', wheatPotassium, 70, crop: 'wheat');
+      expect(record.title, 'Wheat · Potassium critical');
+      expect(record.body,
+          'Wheat: Potassium is high (70 kg/ha). Acceptable range: '
+          '35-54 kg/ha.');
+      expect(record.direction, 'high');
     });
 
-    test('low soil moisture routes to water management, not a fertilizer', () {
-      final e = eventFor('soil_moisture', const {
-        'min': 27.0,
-        'max': 46.0,
-        'buffer': 10.0,
-        'unit': '%',
-        'label': 'Soil moisture',
-      }, 12);
-
-      expect(e.title, 'Soil moisture critical');
-      expect(e.recommendation,
-          'Soil moisture is below its acceptable range. Inspect field '
-          'conditions and review water management / irrigation after field '
-          'assessment.');
-      expect(e.recommendation, isNot(contains('fertilizer')));
+    test('non-nutrient parameters use the same factual shape', () {
+      final record = recordFor('soil_moisture', moistureCfg, 12, crop: 'maize');
+      expect(record.body,
+          'Maize: Soil moisture is low (12 %). Acceptable range: 27-46 %.');
     });
 
-    test('recovery text names the parameter and clears the warning', () {
-      final e = eventFor('N', const {
-        'min': 107.0,
-        'max': 131.0,
-        'buffer': 12.0,
-        'label': 'Nitrogen',
-        'fertilizer': 'nitrogen-based',
-      }, 120,
-          status: AlertStatus.normal,
-          previous: AlertStatus.warning);
-      // Coming from a warning is what makes this a recovery, not a no-op.
-      expect(e.isRecovery, isTrue);
-      expect(e.title, 'Nitrogen recovered');
-      expect(e.recommendation,
-          'Nitrogen is back within its acceptable range.');
+    test('without a known crop the body skips the prefix', () {
+      final record = recordFor('N', wheatNitrogen, 40);
+      expect(record.title, 'Nitrogen critical');
+      expect(record.body,
+          'Nitrogen is low (40 kg/ha). Acceptable range: 107-131 kg/ha.');
+      expect(record.crop, isEmpty);
     });
+
+    test('recovery copy is quiet and factual', () {
+      final record = recordFor('N', wheatNitrogen, 120, crop: 'wheat',
+          status: AlertStatus.normal, previous: AlertStatus.warning);
+      expect(record.title, 'Wheat · Nitrogen recovered');
+      expect(record.body,
+          'Wheat: Nitrogen is back within its acceptable range.');
+      expect(record.direction, 'recovered');
+    });
+
+    test('unitless rules omit the unit without mangling the sentence', () {
+      final record = recordFor('ph', const {
+        'min': 6.3,
+        'max': 7.3,
+        'buffer': 0.4,
+        'label': 'Soil pH',
+      }, 3.0, crop: 'wheat');
+      expect(record.body,
+          'Wheat: Soil pH is low (3). Acceptable range: 6.3-7.3.');
+    });
+
   });
 
   group('backend-derived rules', () {
