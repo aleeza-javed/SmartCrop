@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
@@ -9,18 +11,28 @@ import 'notification_history_service.dart';
 ///
 /// Scope and limits, stated plainly:
 ///
-/// * Local only. These fire on-device from the Firebase sensor stream, so
-///   they work while the app is open or backgrounded. They do *not* fire
-///   when the app is force-stopped - that needs FCM, which the Flask
-///   backend has no support for.
-/// * The sensor stream is owned by `DashboardScreen`, so nothing is
-///   evaluated until the user has signed in and the dashboard is mounted.
+/// * Local only. These fire on-device from the Firebase sensor stream (via
+///   `AlertMonitorService`), so they work while the app is open or
+///   backgrounded. They do *not* fire when the app is force-stopped - that
+///   needs FCM, which the Flask backend has no support for.
 /// * [FlutterLocalNotificationsPlugin.initialize] and `.show` both no-op on
 ///   web, and every call here is guarded, so the web build is unaffected.
 ///
-/// Two channels keep the two situations separable in system settings:
-/// an urgent one for critical readings and a quiet one for recoveries, so a
-/// return to normal never makes a noise.
+/// Anti-spam properties, in addition to the monitor's cooldown/dwell:
+///
+/// * One id per (crop, parameter) - see [idFor] - so a parameter's
+///   notification replaces rather than stacks, and two crops never collide.
+/// * `onlyAlertOnce` on the alert channel, so a *replacement* (cooldown
+///   refresh of the same condition) updates the existing tray entry without
+///   playing the alert sound again.
+/// * A global limiter: at most one notification per
+///   [globalLimiterInterval] across the whole app. Excess notifications are
+///   queued and drained with the required spacing rather than dropped, and
+///   the history records exactly what was actually shown.
+///
+/// Two channels keep the two situations separable in system settings: an
+/// urgent one for alerts and a quiet one for recoveries, so a return to
+/// normal never makes a noise.
 class NotificationService {
   static final NotificationService instance = NotificationService._();
 
@@ -31,10 +43,37 @@ class NotificationService {
 
   bool _initialized = false;
 
-  /// Set false to mute all alerts without tearing down the plugin. Backed by
-  /// SharedPreferences via the app's existing storage conventions, and
-  /// defaulted to on so alerts work with no setup.
+  /// Set false to mute all alerts without tearing down the plugin.
   bool enabled = true;
+
+  /// Injectable clock. Tests pin it so the limiter's spacing is simulated,
+  /// not waited out.
+  @visibleForTesting
+  DateTime Function() clock = () => DateTime.now();
+
+  /// Injectable timer scheduler. Tests normally advance the injected
+  /// [clock] and complete immediately instead of actually waiting.
+  @visibleForTesting
+  void Function(Duration duration, void Function() callback) scheduleImpl =
+      defaultSchedule;
+
+  /// The production scheduler: a real [Timer].
+  @visibleForTesting
+  static void defaultSchedule(Duration duration, void Function() callback) {
+    Timer(duration, callback);
+  }
+
+  /// Minimum spacing between any two notifications. Slow enough that a
+  /// multi-parameter incident is readable one after the other, fast enough
+  /// that a batch drains within seconds.
+  static const Duration globalLimiterInterval = Duration(seconds: 3);
+
+  final List<_QueuedPost> _queue = [];
+  DateTime? _lastPostedAt;
+  bool _draining = false;
+
+  /// Per-id time of the last *completed* post, diagnostics only.
+  final Map<int, DateTime> _postedTimes = {};
 
   static const String _alertChannelId = 'smartcrop_alerts';
   static const String _recoveryChannelId = 'smartcrop_recovery';
@@ -48,6 +87,9 @@ class NotificationService {
     importance: Importance.high,
     priority: Priority.high,
     category: AndroidNotificationCategory.recommendation,
+    // A cooldown refresh of the same condition replaces the existing tray
+    // entry; it should not replay the alert sound.
+    onlyAlertOnce: true,
   );
 
   static const AndroidNotificationDetails _recoveryDetails =
@@ -61,7 +103,7 @@ class NotificationService {
     enableVibration: false,
   );
 
-  /// Initialises the plugin and, on Android 13+, asks for the runtime
+  /// Initialises the plugin and, on Android 13+ / iOS, asks for the runtime
   /// notification permission. Safe to call more than once.
   ///
   /// [onTap] runs when the user taps a tray notification, which is how the
@@ -77,9 +119,9 @@ class NotificationService {
     const settings = InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       iOS: DarwinInitializationSettings(
-        requestAlertPermission: false,
-        requestBadgePermission: false,
-        requestSoundPermission: false,
+        requestAlertPermission: true,
+        requestBadgePermission: true,
+        requestSoundPermission: true,
       ),
     );
 
@@ -96,20 +138,30 @@ class NotificationService {
       return false;
     }
 
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS) {
       return await requestPermission();
     }
     return true;
   }
 
-  /// Asks for POST_NOTIFICATIONS. Returns the granted state; a null result
-  /// means the platform did not report one.
+  /// Asks for the platform notification permission. Returns the granted
+  /// state; `true` when the platform did not report a refusal.
   Future<bool> requestPermission() async {
     if (kIsWeb) return false;
     try {
-      final android = _plugin
-          .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>();
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final ios = _plugin.resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin>();
+        await ios?.requestPermissions(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+        return true;
+      }
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
       final granted = await android?.requestNotificationsPermission();
       return granted ?? true;
     } catch (e) {
@@ -118,37 +170,31 @@ class NotificationService {
     }
   }
 
-  /// Posts one alert and records it in the history.
+  /// Stable id for a (crop, parameter) pair, so notifications replace each
+  /// other in the shade within one field and never collide across two.
+  @visibleForTesting
+  static int idFor(String crop, String parameter) =>
+      ('$crop|$parameter').hashCode & 0x7fffffff;
+
+  /// Posts one alert, subject to the global limiter, and records it in the
+  /// history.
   ///
-  /// Errors are logged rather than thrown: a failed notification must never
-  /// break the sensor stream that called it.
-  ///
-  /// [crop] is the active crop. `AlertEvent` cannot carry it, so the caller
-  /// supplies it; it is prefixed onto the title so a user running several
-  /// fields can tell the notifications apart.
-  ///
-  /// The history write sits behind the same `_initialized` / `enabled` guards
-  /// as the tray call, and after it succeeds, so nothing that was suppressed -
-  /// nor anything the tray failed to show - is recorded.
+  /// [crop] prefixes the title so a user running several fields can tell the
+  /// notifications apart (see `NotificationRecord.fromEvent`).
   Future<void> showAlert(AlertEvent event, {String? crop}) async {
     if (!_initialized || !enabled) return;
 
     final record = NotificationRecord.fromEvent(event, crop: crop);
-
-    try {
-      await _plugin.show(
-        _idFor(event.rule.key),
-        record.title,
-        record.body,
-        NotificationDetails(
-          android: event.isRecovery ? _recoveryDetails : _alertDetails,
-        ),
-        payload: event.rule.key,
-      );
-      await NotificationHistoryService.instance.add(record);
-    } catch (e) {
-      debugPrint('NotificationService: show failed: $e');
-    }
+    await _post(_QueuedPost(
+      id: idFor(record.crop, event.rule.key),
+      title: record.title,
+      body: record.body,
+      details: NotificationDetails(
+        android: event.isRecovery ? _recoveryDetails : _alertDetails,
+      ),
+      payload: event.rule.key,
+      record: record,
+    ));
   }
 
   /// Posts a batch, most severe first so the critical reading is the one the
@@ -161,7 +207,108 @@ class NotificationService {
     }
   }
 
-  /// Stable per-parameter id, so a parameter's notifications replace each
-  /// other in the shade rather than stacking up.
-  int _idFor(String key) => key.hashCode & 0x7fffffff;
+  // ---- limiter ----
+
+  Future<void> _post(_QueuedPost post) {
+    _queue.add(post);
+    unawaited(_drain());
+    // Return when *this* post has been shown, not when the drain decided it
+    // may resume - the drain may outlive the caller.
+    return post.done.future;
+  }
+
+  Future<void> _drain() async {
+    if (_draining) return;
+    _draining = true;
+    try {
+      while (_queue.isNotEmpty) {
+        final readyAt = _lastPostedAt?.add(globalLimiterInterval);
+        if (readyAt != null) {
+          final now = clock();
+          if (now.isBefore(readyAt)) {
+            await _waitUntil(readyAt);
+            continue;
+          }
+        }
+        final post = _queue.removeAt(0);
+        try {
+          await _plugin.show(
+            post.id,
+            post.title,
+            post.body,
+            post.details,
+            payload: post.payload,
+          );
+          await NotificationHistoryService.instance.add(post.record);
+          _postedTimes[post.id] = clock();
+        } catch (e) {
+          // A failed notification must never break the sensor stream.
+          debugPrint('NotificationService: show failed: $e');
+        }
+        _lastPostedAt = clock();
+        post.done.complete();
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  Future<void> _waitUntil(DateTime readyAt) {
+    final completer = Completer<void>();
+    final wait = readyAt.difference(clock());
+    if (wait <= Duration.zero) {
+      completer.complete();
+      return completer.future;
+    }
+    scheduleImpl(wait, completer.complete);
+    return completer.future;
+  }
+
+  // ---- test hooks ----
+
+  @visibleForTesting
+  int get pendingPostCount => _queue.length;
+
+  /// True once the plugin actually displayed the id, and when.
+  @visibleForTesting
+  Map<int, DateTime> get postedTimes => Map.of(_postedTimes);
+
+  /// Waits until the limiter queue is empty.
+  @visibleForTesting
+  Future<void> flushPosts() async {
+    while (_queue.isNotEmpty || _draining) {
+      if (_draining) {
+        // A live drain owns the queue. Let it make progress before re-check.
+        await Future<void>.delayed(Duration.zero);
+        continue;
+      }
+      await _drain();
+    }
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _queue.clear();
+    _lastPostedAt = null;
+    _postedTimes.clear();
+  }
+}
+
+class _QueuedPost {
+  final int id;
+  final String title;
+  final String body;
+  final NotificationDetails details;
+  final String payload;
+  final NotificationRecord record;
+  final Completer<void> done = Completer<void>();
+
+  _QueuedPost({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.details,
+    required this.payload,
+    required this.record,
+  });
 }

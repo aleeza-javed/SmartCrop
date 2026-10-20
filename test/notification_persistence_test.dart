@@ -112,6 +112,11 @@ Future<List<dynamic>> stored() async =>
 Future<AlertMonitorService> wheatMonitor() async =>
     AlertMonitorService(rules: wheatRules(), crop: 'wheat');
 
+/// Injectable clock advancing on demand, mirroring what actually ran.
+class FakeClock {
+  DateTime t = DateTime(2026);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -137,6 +142,23 @@ void main() {
       return null;
     });
     NotificationService.instance.enabled = true;
+    NotificationService.instance.resetForTest();
+
+    // The limiter's spacing is simulated, not waited out: the scheduler
+    // advances the fake clock and completes immediately.
+    final fake = FakeClock();
+    NotificationService.instance.clock = () => fake.t;
+    NotificationService.instance.scheduleImpl = (duration, callback) {
+      fake.t = fake.t.add(duration);
+      callback();
+    };
+    addTearDown(() {
+      final svc = NotificationService.instance;
+      svc.clock = () => DateTime.now();
+      svc.scheduleImpl = NotificationService.defaultSchedule;
+      svc.resetForTest();
+    });
+
     await NotificationService.instance.init();
     // Drain any op the previous test left queued, in the real zone.
     await _history.clearAll();
@@ -356,6 +378,63 @@ void main() {
           reason: 'detached: the notifier no longer moves');
       await m.evaluatePending();
       expect(_shownCount, 0);
+    });
+  });
+
+  group('global limiter and ids', () {
+    test('ids are stable per (crop, parameter) and never collide across fields',
+        () {
+      expect(NotificationService.idFor('wheat', 'N'),
+          NotificationService.idFor('wheat', 'N'));
+      expect(NotificationService.idFor('wheat', 'N'),
+          isNot(NotificationService.idFor('rice', 'N')),
+          reason: 'a same-field replacement must not eat another crop');
+      expect(NotificationService.idFor('wheat', 'N'),
+          isNot(NotificationService.idFor('wheat', 'soil_moisture')));
+    });
+
+    test('a burst is spread at least 3 s apart and none are lost', () async {
+      final batch = [
+        for (var i = 0; i < 10; i++)
+          AlertEvent(
+            rule: AlertRule(
+              key: 'p$i',
+              label: 'Param $i',
+              unit: '',
+              min: 50,
+              max: 100,
+              buffer: 5,
+              read: (d) => d.n,
+            ),
+            value: 10,
+            status: AlertStatus.critical,
+            previous: AlertStatus.normal,
+            at: DateTime(2026, 1, 1),
+          ),
+      ];
+
+      for (var i = 0; i < batch.length; i++) {
+        await NotificationService.instance.showAlert(batch[i], crop: 'crop$i');
+      }
+
+      expect(_shownCount, 10, reason: 'queued, not dropped');
+      final ids = _shown.map((c) => c.arguments['id'] as int).toList();
+      expect(ids.toSet(), hasLength(10),
+          reason: 'one distinct id per (crop, parameter)');
+
+      // Simulated (never waited-out) spacing between posts.
+      final times = NotificationService.instance.postedTimes.values.toList()
+        ..sort();
+      expect(times, hasLength(10));
+      for (var i = 1; i < times.length; i++) {
+        expect(
+          times[i].difference(times[i - 1]),
+          greaterThanOrEqualTo(NotificationService.globalLimiterInterval),
+          reason: 'post ${i + 1}/10 must respect the global spacing',
+        );
+      }
+      expect((await stored()), hasLength(10),
+          reason: 'the history records everything actually shown');
     });
   });
 }
