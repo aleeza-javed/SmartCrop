@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../services/crop_api_service.dart';
+import '../services/crop_suggestion_service.dart';
 import '../models/sensor_data.dart';
 import '../theme/app_colors.dart';
 
@@ -13,11 +14,16 @@ class AiCropScreen extends StatefulWidget {
   final SensorData? sensorData;
   final String crop;
   final ValueChanged<String>? onAcceptCrop;
+
+  /// Weather-first climate resolution. Overridable by tests; production
+  /// default reads WeatherService (cached) + the sensor's LastUpdate stamp.
+  final CropSuggestionService? suggestionService;
   const AiCropScreen({
     super.key,
     this.sensorData,
     this.crop = 'wheat',
     this.onAcceptCrop,
+    this.suggestionService,
   });
 
   @override
@@ -27,22 +33,63 @@ class AiCropScreen extends StatefulWidget {
 class _AiCropScreenState extends State<AiCropScreen> {
   bool _loading = false;
   List<CropPrediction> _predictedCrops = [];
+  ClimateResolution? _climate;
+  List<String> _blockers = const [];
 
-  SensorData get _sensorData => widget.sensorData ?? const SensorData(
-    airHumidity: 0,
-    airTemp: 0,
-    ec: 0,
-    k: 0,
-    n: 0,
-    p: 0,
-    rainPercent: 0,
-    soilHumidity: 0,
-    soilMoisturePercent: 0,
-    soilTemp: 0,
-    pH: 0,
-  );
+  CropSuggestionService get _suggestionService =>
+      widget.suggestionService ?? CropSuggestionService();
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveClimate();
+  }
+
+  /// Weather-first climate resolution and the no-silent-zeros gate. Every
+  /// failure lands in _blockers with a named reason; the analysis button
+  /// stays disabled until the list is empty.
+  Future<void> _resolveClimate() async {
+    final climate = await _suggestionService
+        .resolveClimate(sensor: widget.sensorData);
+    if (!mounted) return;
+    setState(() {
+      _climate = climate;
+      _blockers = CropSuggestionService.blockersFor(
+        sensor: widget.sensorData,
+        climate: climate,
+      );
+    });
+  }
+
+  bool get _ready =>
+      _climate?.reading != null && _blockers.isEmpty && !_loading;
 
   Future<void> _runAnalysis() async {
+    final climate = _climate?.reading;
+    final sensor = widget.sensorData;
+
+    // Decision 3: never send 0 or NaN. If anything is missing the model
+    // is simply not called.
+    if (climate == null || sensor == null) {
+      setState(() {
+        _blockers = _blockers.isEmpty
+            ? const ['Inputs are unavailable, analysis cannot run']
+            : _blockers;
+      });
+      return;
+    }
+
+    final blockers = CropSuggestionService.blockersFor(
+      sensor: sensor,
+      climate: ClimateResolution.reading(climate),
+    );
+    if (blockers.isNotEmpty) {
+      setState(() {
+        _blockers = blockers;
+      });
+      return;
+    }
+
     setState(() {
       _loading = true;
       _predictedCrops = [];
@@ -50,12 +97,12 @@ class _AiCropScreenState extends State<AiCropScreen> {
 
     try {
       final crops = await CropApiService.predictCrops(
-        nitrogen: _sensorData.n,
-        phosphorus: _sensorData.p,
-        potassium: _sensorData.k,
-        temperature: _sensorData.airTemp,
-        humidity: _sensorData.airHumidity,
-        ph: _sensorData.pH,
+        nitrogen: sensor.n,
+        phosphorus: sensor.p,
+        potassium: sensor.k,
+        temperature: climate.temperature,
+        humidity: climate.humidity,
+        ph: sensor.pH,
         rainfall: kDefaultRegionalRainfallMm,
       );
 
@@ -92,7 +139,11 @@ class _AiCropScreenState extends State<AiCropScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _SoilSnapshotCard(sensorData: _sensorData),
+                  _SoilSnapshotCard(
+                    sensorData: widget.sensorData,
+                    climate: _climate,
+                    rainfallMm: kDefaultRegionalRainfallMm,
+                  ),
                   const SizedBox(height: 24),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -167,11 +218,16 @@ class _AiCropScreenState extends State<AiCropScreen> {
 
                   const SizedBox(height: 16),
 
+                  if (_blockers.isNotEmpty) ...[
+                    _MissingInputsCard(blockers: _blockers),
+                    const SizedBox(height: 16),
+                  ],
+
                   SizedBox(
                     width: double.infinity,
                     height: 52,
                     child: ElevatedButton.icon(
-                      onPressed: _loading ? null : _runAnalysis,
+                      onPressed: _ready ? _runAnalysis : null,
                       icon: const Icon(Icons.auto_awesome_rounded, size: 18),
                       label: Text(
                         _loading ? 'Analyzing...' : 'Run New Analysis',
@@ -589,11 +645,18 @@ class _MiniTag extends StatelessWidget {
 }
 
 class _SoilSnapshotCard extends StatelessWidget {
-  final SensorData sensorData;
-  const _SoilSnapshotCard({required this.sensorData});
+  final SensorData? sensorData;
+  final ClimateResolution? climate;
+  final double rainfallMm;
+  const _SoilSnapshotCard({
+    required this.sensorData,
+    required this.climate,
+    required this.rainfallMm,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final reading = climate?.reading;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -625,12 +688,181 @@ class _SoilSnapshotCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _SoilStat(label: 'N', value: '${sensorData.n.toStringAsFixed(0)} ppm'),
-              _SoilStat(label: 'P', value: '${sensorData.p.toStringAsFixed(0)} ppm'),
-              _SoilStat(label: 'K', value: '${sensorData.k.toStringAsFixed(0)} ppm'),
-              _SoilStat(label: 'pH', value: sensorData.pH.toStringAsFixed(1)),
-              _SoilStat(label: 'Moisture', value: '${sensorData.soilHumidity.toStringAsFixed(0)}%'),
+              _SoilStat(label: 'N', value: '${sensorData?.n.toStringAsFixed(0) ?? '—'} ppm'),
+              _SoilStat(label: 'P', value: '${sensorData?.p.toStringAsFixed(0) ?? '—'} ppm'),
+              _SoilStat(label: 'K', value: '${sensorData?.k.toStringAsFixed(0) ?? '—'} ppm'),
+              _SoilStat(label: 'pH', value: sensorData?.pH.toStringAsFixed(1) ?? '—'),
+              _SoilStat(label: 'Moisture', value: '${sensorData?.soilHumidity.toStringAsFixed(0) ?? '—'}%'),
             ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _ClimateChip(
+                  label: 'Temperature',
+                  value: _climateValue(
+                    ok: reading?.temperature,
+                    suffix: '°C',
+                    source: reading?.source,
+                    place: reading?.place,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ClimateChip(
+                  label: 'Humidity',
+                  value: _climateValue(
+                    ok: reading?.humidity,
+                    suffix: '%',
+                    source: reading?.source,
+                    place: reading?.place,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(Icons.umbrella_rounded,
+                  color: Colors.white70, size: 13),
+              const SizedBox(width: 6),
+              Text(
+                'Rainfall: ${rainfallMm.toStringAsFixed(0)} mm '
+                '(estimated default)',
+                style: GoogleFonts.manrope(
+                  fontSize: 11,
+                  color: Colors.white70,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// "24.6 °C · weather (Ludhiana, Punjab, India)" / "… · sensor" or an
+  /// explicit unavailable marker when neither source could deliver.
+  static String _climateValue({
+    required double? ok,
+    required String suffix,
+    required ClimateSource? source,
+    required String? place,
+  }) {
+    if (ok == null) return 'Not available';
+    if (source == ClimateSource.weather) {
+      return '${ok.toStringAsFixed(1)} $suffix · weather ($place)';
+    }
+    return '${ok.toStringAsFixed(1)} $suffix · sensor';
+  }
+}
+
+class _ClimateChip extends StatelessWidget {
+  final String label;
+  final String value;
+  const _ClimateChip({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: GoogleFonts.manrope(
+              fontSize: 10,
+              color: Colors.white70,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MissingInputsCard extends StatelessWidget {
+  final List<String> blockers;
+  const _MissingInputsCard({required this.blockers});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.error.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppColors.error.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.block_rounded,
+                  color: AppColors.error, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                'Missing inputs - analysis disabled',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.error,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...blockers.map(
+            (blocker) => Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(Icons.remove_circle_outline,
+                        color: AppColors.error.withValues(alpha: 0.7),
+                        size: 13),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      blocker,
+                      style: GoogleFonts.manrope(
+                        fontSize: 11,
+                        color: AppColors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -699,7 +931,8 @@ class _Header extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'Based on current soil readings',
+                  'Uses soil (N, P, K, pH), climate '
+                  '(temperature, humidity) and a rainfall estimate',
                   style: GoogleFonts.manrope(
                     fontSize: 11,
                     color: AppColors.onSurfaceVariant,
