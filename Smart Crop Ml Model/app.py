@@ -209,6 +209,41 @@ def health():
     })
 
 
+# ── Feature sanity limits for /predict ──────────────────────────────
+# A reading that is physically impossible or contains NaN/inf can never be
+# trusted. These limits are deliberately looser than the training ranges
+# (they reject nonsense, not unusual climates) so a sensor in an extreme
+# field still predicts; only garbage is refused. N/P/K and rainfall only
+# reject negative values, not zero (zero rainfall is legal).
+_FEATURE_LIMITS = {
+    "temperature": (-10.0, 60.0),
+    "humidity": (0.0, 100.0),
+    "ph": (0.0, 14.0),
+}
+_FEATURE_NONNEGATIVE = ("N", "P", "K", "rainfall")
+
+
+def _invalid_feature(field, raw):
+    """Return a client-facing error message if ``raw`` is not a sane
+    numeric value for ``field``, else ``None``. This is a validator: it
+    neither converts nor clamps, and it is idempotent."""
+    text = str(raw).strip()
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return f"Invalid value for field '{field}': not a number"
+    if not math.isfinite(value):
+        return f"Invalid value for field '{field}': NaN or infinity not allowed"
+    if field in _FEATURE_LIMITS:
+        low, high = _FEATURE_LIMITS[field]
+        if value < low or value > high:
+            return (f"Invalid value for field '{field}': {value} "
+                    f"(allowed {low}..{high})")
+    if field in _FEATURE_NONNEGATIVE and value < 0:
+        return f"Invalid value for field '{field}': {value} (allowed >= 0)"
+    return None
+
+
 # ── Predict endpoint ────────────────────────────────────────────────
 @app.route("/predict", methods=["POST"])
 def predict():
@@ -220,6 +255,14 @@ def predict():
     missing = [f for f in FEATURES if f not in data]
     if missing:
         return jsonify({"error": f"Missing fields: {missing}"}), 400
+
+    # Reject physically impossible or non-finite readings before the model
+    # can ingest them. First offending field wins; returning the whole list
+    # is not worth it - the request is malformed, not silent.
+    for field in FEATURES:
+        invalid = _invalid_feature(field, data[field])
+        if invalid:
+            return jsonify({"error": invalid}), 400
 
     try:
         sample = pd.DataFrame([{f: float(data[f]) for f in FEATURES}])

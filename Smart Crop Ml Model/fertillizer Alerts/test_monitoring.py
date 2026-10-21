@@ -368,6 +368,62 @@ class ExistingApiContractTest(unittest.TestCase):
         self.assertEqual(r.get_json()["status"], "ok")
 
 
+class PredictValidationTest(unittest.TestCase):
+    """/predict: physically impossible or non-finite input is a 400 that
+    names the offending field. Limits are sanity limits, not training
+    ranges - a hot field still predicts, garbage does not."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.client = smartcrop_app.app.test_client()
+
+    SAMPLE = {"N": 80, "P": 48, "K": 40, "temperature": 23.7,
+              "humidity": 82.3, "ph": 6.4, "rainfall": 236.0}
+
+    def _post(self, **overrides):
+        return self.client.post("/predict",
+                                json={**self.SAMPLE, **overrides})
+
+    def test_valid_input_still_returns_predictions(self):
+        r = self._post()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.get_json()["recommended_crops"]), 3)
+
+    def test_out_of_range_is_400_naming_field(self):
+        cases = {"temperature": -15, "humidity": 150, "ph": 14.5,
+                 "N": -1, "K": -1}
+        for field, value in cases.items():
+            r = self._post(**{field: value})
+            self.assertEqual(r.status_code, 400, f"{field}={value}")
+            self.assertIn(f"field '{field}'", r.get_json()["error"],
+                          f"{field}={value}")
+
+    def test_boundary_values_are_accepted(self):
+        for payload in ({"temperature": -10}, {"temperature": 60},
+                        {"humidity": 0}, {"humidity": 100},
+                        {"ph": 0}, {"ph": 14},
+                        {"N": 0}, {"P": 0}, {"K": 0}, {"rainfall": 0}):
+            r = self._post(**payload)
+            self.assertEqual(r.status_code, 200,
+                             f"approved edge rejected: {payload}")
+
+    def test_nan_and_infinity_are_400(self):
+        import math
+        for payload in ({"temperature": "NaN"},
+                        {"temperature": "inf"},
+                        {"temperature": "-inf"},
+                        {"ph": "NaN"},
+                        {"N": "Infinity"}):
+            r = self._post(**payload)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("NaN or infinity", r.get_json()["error"])
+
+    def test_non_numeric_string_is_400_naming_field(self):
+        r = self._post(temperature="hot")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("field 'temperature'", r.get_json()["error"])
+
+
 class FertilizerAdvisorTest(unittest.TestCase):
     """POST /fertilizer — rule-based advice built on crop_thresholds.py.
 
