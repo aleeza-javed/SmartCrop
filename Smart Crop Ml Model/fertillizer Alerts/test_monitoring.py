@@ -423,6 +423,34 @@ class PredictValidationTest(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("field 'temperature'", r.get_json()["error"])
 
+    def test_batch_rejects_impossible_sample_naming_index_and_field(self):
+        bad = dict(self.SAMPLE, temperature=75.0)
+        r = self.client.post("/predict/batch",
+                             json={"samples": [self.SAMPLE, bad]})
+        self.assertEqual(r.status_code, 400)
+        error = r.get_json()["error"]
+        self.assertIn("sample 1", error)
+        self.assertIn("field 'temperature'", error)
+
+    def test_batch_rejects_nan_sample_naming_index_and_field(self):
+        bad = dict(self.SAMPLE, N="NaN")
+        r = self.client.post("/predict/batch",
+                             json={"samples": [bad]})
+        self.assertEqual(r.status_code, 400)
+        error = r.get_json()["error"]
+        self.assertIn("sample 0", error)
+        self.assertIn("field 'N'", error)
+
+    def test_batch_missing_fields_stays_per_sample(self):
+        bad = dict(self.SAMPLE)
+        del bad["K"]
+        r = self.client.post("/predict/batch",
+                             json={"samples": [self.SAMPLE, bad]})
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual(body["results"][0]["index"], 0)
+        self.assertIn("error", body["results"][1])
+
 
 class FertilizerAdvisorTest(unittest.TestCase):
     """POST /fertilizer — rule-based advice built on crop_thresholds.py.

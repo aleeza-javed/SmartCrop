@@ -293,10 +293,25 @@ def predict_batch():
 
     for i, item in enumerate(data["samples"]):
 
+        if not isinstance(item, dict):
+            results.append({"index": i, "error": "Each sample must be an object"})
+            continue
+
         missing = [f for f in FEATURES if f not in item]
         if missing:
             results.append({"index": i, "error": f"Missing fields: {missing}"})
             continue
+
+        # Same sanity limits as /predict, but a batch failure names the
+        # offending sample index so a caller can find the bad row.
+        for field in FEATURES:
+            invalid = _invalid_feature(field, item[field])
+            if invalid:
+                error = str(invalid).replace(
+                    "for field",
+                    f"for sample {i}, field",
+                )
+                return jsonify({"error": error}), 400
 
         try:
             row = pd.DataFrame([{f: float(item[f]) for f in FEATURES}])
