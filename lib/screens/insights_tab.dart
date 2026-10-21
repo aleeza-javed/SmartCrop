@@ -331,7 +331,7 @@ class _InsightsTabState extends State<InsightsTab> {
                 'Find the best crop for your current soil conditions',
             icon: Icons.eco_rounded,
             iconBg: const Color(0xFF1B5E20),
-            badge: 'Wheat · 92% Match',
+            badge: 'Tap to get a suggestion',
             badgeColor: AppColors.primary,
             onTap: () => Navigator.push(
               context,
@@ -1217,7 +1217,11 @@ class _InsightEntryCard
   final String subtitle;
   final IconData icon;
   final Color iconBg;
-  final String badge;
+
+  /// Neutral status / call to action. Deleting the fixed "Wheat ·
+  /// 92% Match" from here keeps the card honest until a real result
+  /// exists; keep a text here, never a made-up crop or score.
+  final String? badge;
   final Color badgeColor;
   final VoidCallback onTap;
 
@@ -1226,7 +1230,7 @@ class _InsightEntryCard
     required this.subtitle,
     required this.icon,
     required this.iconBg,
-    required this.badge,
+    this.badge,
     required this.badgeColor,
     required this.onTap,
   });
@@ -1302,35 +1306,37 @@ class _InsightEntryCard
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration:
-                        BoxDecoration(
-                      color: badgeColor
-                          .withValues(
-                        alpha: 0.1,
+                  if (badge != null) ...[
+                    Container(
+                      padding:
+                          const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
                       ),
-                      borderRadius:
-                          BorderRadius.circular(
-                        999,
+                      decoration:
+                          BoxDecoration(
+                        color: badgeColor
+                            .withValues(
+                          alpha: 0.1,
+                        ),
+                        borderRadius:
+                            BorderRadius.circular(
+                          999,
+                        ),
+                      ),
+                      child: Text(
+                        badge!,
+                        style:
+                            GoogleFonts.manrope(
+                          fontSize: 11,
+                          fontWeight:
+                              FontWeight.w700,
+                          color:
+                              badgeColor,
+                        ),
                       ),
                     ),
-                    child: Text(
-                      badge,
-                      style:
-                          GoogleFonts.manrope(
-                        fontSize: 11,
-                        fontWeight:
-                            FontWeight.w700,
-                        color:
-                            badgeColor,
-                      ),
-                    ),
-                  ),
+                  ],
                 ],
               ),
             ),
