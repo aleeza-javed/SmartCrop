@@ -337,7 +337,7 @@ const SizedBox(height: 28),
            const SizedBox(height: 14),
            Padding(
              padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: _AiRecommendationCard(
+             child: AiRecommendationCard(
                  sensorData: data, crop: crop, onAcceptCrop: onAcceptCrop),
            ),
            const SizedBox(height: 28),
@@ -1088,11 +1088,16 @@ class _ActiveCropCard extends StatelessWidget {
 
 // ─── AI Recommendation Card ───────────────────────────────────────────────────
 
-class _AiRecommendationCard extends StatelessWidget {
+/// Public so a widget test can pump the card without a Firebase-backed
+/// DashboardScreen: it must never advertise a made-up result, only a
+/// neutral call to action (or a real one, when the app eventually
+/// surfaces prediction results here).
+class AiRecommendationCard extends StatelessWidget {
   final SensorData? sensorData;
   final String crop;
   final ValueChanged<String>? onAcceptCrop;
-  const _AiRecommendationCard({
+  const AiRecommendationCard({
+    super.key,
     this.sensorData,
     required this.crop,
     this.onAcceptCrop,
@@ -1147,15 +1152,15 @@ class _AiRecommendationCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: AppColors.primary,
+                        color: AppColors.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
-                        '92% Match',
+                        'View suggestions',
                         style: GoogleFonts.manrope(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: AppColors.primary,
                         ),
                       ),
                     ),
