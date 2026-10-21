@@ -73,6 +73,23 @@ Future<AiCropScreen> screenOf({
     );
 
 void main() {
+  group('header honesty', () {
+    testWidgets('no fake Live Data pill', (WidgetTester tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: await screenOf(sensor: _sensor(), climate: _weatherOk()),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Under the weather-first rules the climate inputs are not just
+      // "live sensor data", and a blocked screen would be lying harder
+      // still. The pill is gone entirely.
+      expect(find.text('Live Data'), findsNothing);
+      expect(find.text('AI Crop Prediction'), findsOneWidget);
+    });
+  });
+
   group('i. soil snapshot chips + rainfall label', () {
     testWidgets('weather reading shows source and place',
         (WidgetTester tester) async {
