@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/weather_model.dart';
@@ -11,9 +12,71 @@ class WeatherService {
   static const String _baseUrl =
       'https://api.open-meteo.com/v1/forecast';
 
+  /// Analyses must not wait on the network for long: climate is one of
+  /// several input gates, and a user staring at a disabled button is worse
+  /// off than one whose weather call simply failed.
+  static const Duration analysisTimeout = Duration(seconds: 6);
+
+  /// A successful analysis fetch is reused for this long, so a second
+  /// analysis inside the window makes no second network call.
+  static const Duration cacheTtl = Duration(minutes: 10);
+
+  /// Test seams for the analysis path: clock and HTTP fetch are replaceable
+  /// so tests never touch the network.
+  @visibleForTesting
+  static DateTime Function()? debugNow;
+
+  @visibleForTesting
+  static Future<String> Function()? debugFetchWeather;
+
+  static WeatherData? _analysisCache;
+  static DateTime? _analysisCachedAt;
+
+  @visibleForTesting
+  static void clearAnalysisCache() {
+    _analysisCache = null;
+    _analysisCachedAt = null;
+  }
+
   static Future<WeatherData> getWeather({
     double? latitude,
     double? longitude,
+  }) =>
+      _fetchWeather(
+        latitude: latitude,
+        longitude: longitude,
+        timeout: const Duration(seconds: 15),
+      );
+
+  /// Weather for the crop-suggestion analysis: short timeout, and a
+  /// 10-minute app-lifetime cache of the last successful fetch for the
+  /// saved field location. Errors are not cached - a failed attempt
+  /// goes back to the network on the next analysis.
+  static Future<WeatherData> getWeatherForAnalysis() async {
+    final now = (debugNow ?? DateTime.now)();
+
+    final cache = _analysisCache;
+    final cachedAt = _analysisCachedAt;
+    if (cache != null &&
+        cachedAt != null &&
+        now.difference(cachedAt) <= cacheTtl) {
+      return cache;
+    }
+
+    final weather = await _fetchWeather(
+      latitude: null,
+      longitude: null,
+      timeout: analysisTimeout,
+    );
+    _analysisCache = weather;
+    _analysisCachedAt = now;
+    return weather;
+  }
+
+  static Future<WeatherData> _fetchWeather({
+    required double? latitude,
+    required double? longitude,
+    required Duration timeout,
   }) async {
     // If coordinates are not provided manually,
     // use the location saved by the user.
@@ -44,23 +107,28 @@ class WeatherService {
       },
     );
 
-    final response = await http.get(
-      uri,
-      headers: {
-        'Accept': 'application/json',
-      },
-    ).timeout(
-      const Duration(seconds: 15),
-    );
+    final String body;
+    if (debugFetchWeather != null) {
+      body = await debugFetchWeather!();
+    } else {
+      final response = await http.get(
+        uri,
+        headers: {
+          'Accept': 'application/json',
+        },
+      ).timeout(timeout);
 
-    if (response.statusCode != 200) {
-      throw Exception(
-        'Weather service returned status ${response.statusCode}',
-      );
+      if (response.statusCode != 200) {
+        throw Exception(
+          'Weather service returned status ${response.statusCode}',
+        );
+      }
+
+      body = response.body;
     }
 
     final Map<String, dynamic> json =
-        jsonDecode(response.body) as Map<String, dynamic>;
+        jsonDecode(body) as Map<String, dynamic>;
 
     final current =
         json['current'] as Map<String, dynamic>;

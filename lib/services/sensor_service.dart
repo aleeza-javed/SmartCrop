@@ -6,6 +6,12 @@ class SensorService {
   /// Root of the historical reading archive.
   static const String historyRoot = 'sensor_history';
 
+  /// Optional root key the firmware currently does NOT write. When it
+  /// exists (epoch millis, or an ISO-8601 string), it says when the
+  /// device last published; without it the root values cannot be dated
+  /// and are never treated as fresh.
+  static const String lastUpdateKey = 'LastUpdate';
+
   final DatabaseReference _ref;
   final DatabaseReference _historyRef;
   String? _lastRecordedSignature;
@@ -22,6 +28,39 @@ class SensorService {
       }
       return SensorData.fromJson(data);
     });
+  }
+
+  /// Age of the reading the device last published, from the optional
+  /// root [lastUpdateKey]. Returns null when the key is absent or
+  /// unparseable - the caller must treat that as "no timestamp", not as
+  /// "fresh" or "stale".
+  Future<Duration?> lastUpdateAge({DateTime? now}) async {
+    final snapshot = await _ref.child(lastUpdateKey).get();
+    return lastUpdateAgeFrom(snapshot.value,
+        now: now ?? DateTime.now());
+  }
+
+  /// Pure parse step of [lastUpdateAge]: accepts epoch-millis / epoch-seconds
+  /// numbers, or an ISO-8601 string. A future timestamp is clamped to age
+  /// zero (clock skew, not time travel).
+  static Duration? lastUpdateAgeFrom(
+    Object? value, {
+    required DateTime now,
+  }) {
+    DateTime? stamped;
+    if (value is num) {
+      stamped = value >= 10000000000
+          ? DateTime.fromMillisecondsSinceEpoch(value.toInt())
+          : DateTime.fromMillisecondsSinceEpoch(
+              (value * 1000).round(),
+            );
+    } else if (value is String) {
+      stamped = DateTime.tryParse(value.trim());
+    }
+    if (stamped == null) return null;
+
+    final age = now.difference(stamped);
+    return age.isNegative ? Duration.zero : age;
   }
 
   Future<SensorData> getLatestData() async {
