@@ -8,16 +8,18 @@ import '../models/sensor_reading.dart';
 import '../services/crop_api_service.dart';
 import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/saved_readings.dart';
 
 /// Signature of the fertilizer fetch, so tests can inject a fake instead of
 /// reaching the network.
-typedef FertilizerFetch = Future<FertilizerReport> Function({
-  required String crop,
-  required Map<String, double> npk,
-  Map<String, double>? current,
-  List<Map<String, dynamic>>? history,
-  DateTime? readingAt,
-});
+typedef FertilizerFetch =
+    Future<FertilizerReport> Function({
+      required String crop,
+      required Map<String, double> npk,
+      Map<String, double>? current,
+      List<Map<String, dynamic>>? history,
+      DateTime? readingAt,
+    });
 
 /// Wording for a nutrient that reads inside its configured band.
 const String _withinRangeLabel = 'Within configured range';
@@ -111,7 +113,10 @@ class _FertilizerScreenState extends State<FertilizerScreen> {
     }
 
     _subscribe();
-    _freshnessTimer = Timer.periodic(_freshnessTick, (_) => _recheckFreshness());
+    _freshnessTimer = Timer.periodic(
+      _freshnessTick,
+      (_) => _recheckFreshness(),
+    );
   }
 
   void _subscribe() {
@@ -120,9 +125,9 @@ class _FertilizerScreenState extends State<FertilizerScreen> {
       // Only touch Firebase when nothing was injected.
       try {
         _subscription = SensorService().sensorDataStream().listen(
-              _onReading,
-              onError: (_) {},
-            );
+          _onReading,
+          onError: (_) {},
+        );
       } catch (_) {
         // No Firebase available (tests, or not yet initialised): stay static.
       }
@@ -171,14 +176,9 @@ class _FertilizerScreenState extends State<FertilizerScreen> {
     final history = await _loadHistory();
     if (!mounted) return;
 
-    final fetch = widget.fetch ??
-        ({
-          required crop,
-          required npk,
-          current,
-          history,
-          readingAt,
-        }) =>
+    final fetch =
+        widget.fetch ??
+        ({required crop, required npk, current, history, readingAt}) =>
             CropApiService.getFertilizerReport(
               crop: crop,
               npk: npk,
@@ -270,6 +270,10 @@ class _FertilizerScreenState extends State<FertilizerScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // Stored-data mode: the advisor analyses the last
+                    // stored reading, so keep the age label while the
+                    // live feed is paused.
+                    const SavedReadingsLabel(),
                     _StatusOverviewCard(
                       health: _report?.health,
                       hasReading: _report != null && _readingAt != null,
@@ -335,13 +339,13 @@ class _FertilizerScreenState extends State<FertilizerScreen> {
   }
 
   Widget _sectionTitle(String t) => Text(
-        t,
-        style: GoogleFonts.plusJakartaSans(
-          fontSize: 17,
-          fontWeight: FontWeight.w700,
-          color: AppColors.onBackground,
-        ),
-      );
+    t,
+    style: GoogleFonts.plusJakartaSans(
+      fontSize: 17,
+      fontWeight: FontWeight.w700,
+      color: AppColors.onBackground,
+    ),
+  );
 }
 
 class _ErrorWidget extends StatelessWidget {
@@ -365,8 +369,11 @@ class _ErrorWidget extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.error_outline_rounded,
-              color: Color(0xFFBA1A1A), size: 20),
+          const Icon(
+            Icons.error_outline_rounded,
+            color: Color(0xFFBA1A1A),
+            size: 20,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -416,8 +423,11 @@ class _Header extends StatelessWidget {
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_ios_new_rounded,
-                size: 20, color: AppColors.onBackground),
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 20,
+              color: AppColors.onBackground,
+            ),
           ),
           Expanded(
             child: Column(
@@ -467,8 +477,8 @@ class _StatusOverviewCard extends StatelessWidget {
     final (bg, fg, label) = !hasReading
         ? (const Color(0xFFF2F4EF), AppColors.onSurfaceVariant, 'No data')
         : stale
-            ? (const Color(0xFFFFF8E1), const Color(0xFF856404), 'Stale')
-            : (const Color(0xFFE8F5E9), AppColors.primary, 'Live');
+        ? (const Color(0xFFFFF8E1), const Color(0xFF856404), 'Stale')
+        : (const Color(0xFFE8F5E9), AppColors.primary, 'Live');
 
     final partial = health?.partial ?? false;
 
@@ -505,8 +515,10 @@ class _StatusOverviewCard extends StatelessWidget {
               if (partial)
                 Container(
                   margin: const EdgeInsets.only(right: 8),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFF8E1),
                     borderRadius: BorderRadius.circular(999),
@@ -521,8 +533,10 @@ class _StatusOverviewCard extends StatelessWidget {
                   ),
                 ),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
                 decoration: BoxDecoration(
                   color: bg,
                   borderRadius: BorderRadius.circular(999),
@@ -553,7 +567,7 @@ class _StatusOverviewCard extends StatelessWidget {
             health == null
                 ? 'Waiting for the first reading'
                 : '${health!.score} of ${health!.scoreOutOf}'
-                    '${partial ? ' · some nutrients had no reading' : ''}',
+                      '${partial ? ' · some nutrients had no reading' : ''}',
             style: GoogleFonts.manrope(
               fontSize: 11,
               color: AppColors.onSurfaceVariant,
@@ -625,28 +639,35 @@ class _NutrientCard extends StatelessWidget {
     final gap = nutrient.gap;
     if (gap != null) {
       final verb = nutrient.isExcess ? 'above' : 'below';
-      chips.add(_InfoChip(
-        icon: Icons.straighten_rounded,
-        label: '${_num(gap)} ${nutrient.unit} $verb range',
-      ));
+      chips.add(
+        _InfoChip(
+          icon: Icons.straighten_rounded,
+          label: '${_num(gap)} ${nutrient.unit} $verb range',
+        ),
+      );
     }
     // An amount is offered only for a confirmed deficiency, and only when the
     // backend actually computed one.
     final amount = nutrient.productKgHa;
     if (nutrient.isDeficient && amount != null && nutrient.product != null) {
-      chips.add(_InfoChip(
-        icon: Icons.scale_outlined,
-        label: 'About ${amount.toStringAsFixed(0)} kg/ha '
-            '${nutrient.product!.name}',
-      ));
+      chips.add(
+        _InfoChip(
+          icon: Icons.scale_outlined,
+          label:
+              'About ${amount.toStringAsFixed(0)} kg/ha '
+              '${nutrient.product!.name}',
+        ),
+      );
     }
     if (nutrient.confidenceKnown) {
-      chips.add(_InfoChip(
-        icon: Icons.schedule_rounded,
-        label: nutrient.confidence == 'persistent'
-            ? 'Confirmed over recent readings'
-            : 'From the latest reading',
-      ));
+      chips.add(
+        _InfoChip(
+          icon: Icons.schedule_rounded,
+          label: nutrient.confidence == 'persistent'
+              ? 'Confirmed over recent readings'
+              : 'From the latest reading',
+        ),
+      );
     }
     return chips;
   }
@@ -757,8 +778,11 @@ class _Footnote extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.info_outline_rounded,
-              size: 15, color: AppColors.onSurfaceVariant),
+          const Icon(
+            Icons.info_outline_rounded,
+            size: 15,
+            color: AppColors.onSurfaceVariant,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(

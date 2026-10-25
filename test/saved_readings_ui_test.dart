@@ -20,7 +20,7 @@ void main() {
       expect(savedAgeText(60), '1 h');
       expect(savedAgeText(90), '1 h');
       expect(savedAgeText(1439), '23 h');
-      expect(savedAgeText(1440), '1 days');
+      expect(savedAgeText(1440), '1 day');
       expect(savedAgeText(2880), '2 days');
     });
   });
@@ -146,6 +146,41 @@ void main() {
       );
 
       expect(find.text('Saved readings · age unknown'), findsOneWidget);
+    });
+  });
+
+  group('(g) secondary-screen labels', () {
+    testWidgets('saved mode shows the age label on the stored data', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SavedReadingsLabel(
+              savedMode: ValueNotifier<bool>(true),
+              stateOverride: const MonitorLivenessState.saved(minutesAgo: 1500),
+            ),
+          ),
+        ),
+      );
+
+      // 1500 minutes = 25 h -> 1 day.
+      expect(find.text('Saved readings · 1 day old'), findsOneWidget);
+    });
+
+    testWidgets('label hidden while the feed is live', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SavedReadingsLabel(
+              savedMode: ValueNotifier<bool>(true),
+              stateOverride: const MonitorLivenessState.fresh(),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byType(SavedReadingsChip), findsNothing);
     });
   });
 }

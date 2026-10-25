@@ -7,6 +7,7 @@ import '../services/crop_api_service.dart';
 import '../services/post_throttler.dart';
 import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/saved_readings.dart';
 import 'device_pairing_screen.dart';
 import 'sensor_alert_detail_screen.dart';
 
@@ -101,12 +102,17 @@ class _SensorsTabState extends State<SensorsTab> {
         children: [
           const SizedBox(height: 12),
 
+          // Stored-data mode: the readings below are the last sensor
+          // writes, so label them until the feed is live again.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: const SavedReadingsLabel(),
+          ),
+
           // ── Location Card ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _LocationCard(
-              lastUpdated: _formatTime(DateTime.now()),
-            ),
+            child: _LocationCard(lastUpdated: _formatTime(DateTime.now())),
           ),
           const SizedBox(height: 24),
 
@@ -133,9 +139,7 @@ class _SensorsTabState extends State<SensorsTab> {
               mainAxisSpacing: 12,
               childAspectRatio: 0.9,
               children: [
-                _SoilMoistureCard(
-                  moisturePercent: data.soilMoisturePercent,
-                ),
+                _SoilMoistureCard(moisturePercent: data.soilMoisturePercent),
                 _SimpleMetricCard(
                   label: 'Temperature',
                   value: data.airTemp.toStringAsFixed(1),
@@ -181,26 +185,29 @@ class _SensorsTabState extends State<SensorsTab> {
               children: [
                 Expanded(
                   child: _NutrientCard(
-                      symbol: 'N',
-                      value: data.n.toStringAsFixed(0),
-                      unit: 'ppm',
-                      status: data.n.toNutrientStatus().label),
+                    symbol: 'N',
+                    value: data.n.toStringAsFixed(0),
+                    unit: 'ppm',
+                    status: data.n.toNutrientStatus().label,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _NutrientCard(
-                      symbol: 'P',
-                      value: data.p.toStringAsFixed(0),
-                      unit: 'ppm',
-                      status: data.p.toNutrientStatus().label),
+                    symbol: 'P',
+                    value: data.p.toStringAsFixed(0),
+                    unit: 'ppm',
+                    status: data.p.toNutrientStatus().label,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _NutrientCard(
-                      symbol: 'K',
-                      value: data.k.toStringAsFixed(0),
-                      unit: 'ppm',
-                      status: data.k.toNutrientStatus().label),
+                    symbol: 'K',
+                    value: data.k.toStringAsFixed(0),
+                    unit: 'ppm',
+                    status: data.k.toNutrientStatus().label,
+                  ),
                 ),
               ],
             ),
@@ -246,11 +253,11 @@ class _SensorsTabState extends State<SensorsTab> {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(
-                    builder: (_) => SensorAlertDetailScreen(
-                      sensorData: _sensorData,
-                      crop: widget.crop,
-                    ),
+                  builder: (_) => SensorAlertDetailScreen(
+                    sensorData: _sensorData,
+                    crop: widget.crop,
                   ),
+                ),
               ),
             ),
           ),
@@ -274,19 +281,25 @@ class _SensorsTabState extends State<SensorsTab> {
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const DevicePairingScreen()),
+                      builder: (_) => const DevicePairingScreen(),
+                    ),
                   ),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
                       color: AppColors.primary,
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.add_rounded,
-                            size: 14, color: Colors.white),
+                        const Icon(
+                          Icons.add_rounded,
+                          size: 14,
+                          color: Colors.white,
+                        ),
                         const SizedBox(width: 4),
                         Text(
                           'Pair Device',
@@ -375,8 +388,11 @@ class _LocationCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.location_on_outlined,
-                        color: Colors.white70, size: 13),
+                    const Icon(
+                      Icons.location_on_outlined,
+                      color: Colors.white70,
+                      size: 13,
+                    ),
                     const SizedBox(width: 4),
                     Text(
                       'Main Field',
@@ -775,8 +791,11 @@ class _TrendChartCardState extends State<_TrendChartCard> {
           const SizedBox(height: 6),
           Row(
             children: [
-              const Icon(Icons.trending_up_rounded,
-                  size: 14, color: AppColors.primary),
+              const Icon(
+                Icons.trending_up_rounded,
+                size: 14,
+                color: AppColors.primary,
+              ),
               const SizedBox(width: 4),
               Text(
                 '+2.4% vs yesterday',
@@ -799,18 +818,21 @@ class _TrendChartCardState extends State<_TrendChartCard> {
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: (_range == 0
-                    ? ['06:00', '12:00', '18:00', 'Now']
-                    : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
-                .map((t) => Text(
-                      t,
-                      style: GoogleFonts.manrope(
-                        fontSize: 10,
-                        color: AppColors.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+            children:
+                (_range == 0
+                        ? ['06:00', '12:00', '18:00', 'Now']
+                        : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+                    .map(
+                      (t) => Text(
+                        t,
+                        style: GoogleFonts.manrope(
+                          fontSize: 10,
+                          color: AppColors.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ))
-                .toList(),
+                    )
+                    .toList(),
           ),
         ],
       ),
@@ -833,9 +855,17 @@ class _TrendToggle extends StatelessWidget {
       ),
       child: Row(
         children: [
-          _Chip(label: '24h', selected: selected == 0, onTap: () => onChanged(0)),
+          _Chip(
+            label: '24h',
+            selected: selected == 0,
+            onTap: () => onChanged(0),
+          ),
           const SizedBox(width: 2),
-          _Chip(label: '7d', selected: selected == 1, onTap: () => onChanged(1)),
+          _Chip(
+            label: '7d',
+            selected: selected == 1,
+            onTap: () => onChanged(1),
+          ),
         ],
       ),
     );
@@ -846,7 +876,11 @@ class _Chip extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  const _Chip({required this.label, required this.selected, required this.onTap});
+  const _Chip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -864,7 +898,7 @@ class _Chip extends StatelessWidget {
                     color: Colors.black.withValues(alpha: 0.08),
                     blurRadius: 4,
                     offset: const Offset(0, 1),
-                  )
+                  ),
                 ]
               : [],
         ),
@@ -901,8 +935,14 @@ class _LinePainter extends CustomPainter {
     final path = Path()..moveTo(pts[0].dx, pts[0].dy);
     for (int i = 0; i < pts.length - 1; i++) {
       final cpX = (pts[i].dx + pts[i + 1].dx) / 2;
-      path.cubicTo(cpX, pts[i].dy, cpX, pts[i + 1].dy,
-          pts[i + 1].dx, pts[i + 1].dy);
+      path.cubicTo(
+        cpX,
+        pts[i].dy,
+        cpX,
+        pts[i + 1].dy,
+        pts[i + 1].dx,
+        pts[i + 1].dy,
+      );
     }
 
     final fillPath = Path.from(path)
@@ -968,8 +1008,8 @@ class _DeviceCard extends StatelessWidget {
     final batteryColor = battery > 0.5
         ? AppColors.primary
         : battery > 0.25
-            ? const Color(0xFFE65100)
-            : const Color(0xFFBA1A1A);
+        ? const Color(0xFFE65100)
+        : const Color(0xFFBA1A1A);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1025,7 +1065,9 @@ class _DeviceCard extends StatelessWidget {
                       style: GoogleFonts.manrope(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: online ? AppColors.primary : AppColors.onSurfaceVariant,
+                        color: online
+                            ? AppColors.primary
+                            : AppColors.onSurfaceVariant,
                       ),
                     ),
                   ],
@@ -1051,8 +1093,8 @@ class _DeviceCard extends StatelessWidget {
                     battery > 0.5
                         ? Icons.battery_full_rounded
                         : battery > 0.25
-                            ? Icons.battery_4_bar_rounded
-                            : Icons.battery_2_bar_rounded,
+                        ? Icons.battery_4_bar_rounded
+                        : Icons.battery_2_bar_rounded,
                     color: batteryColor,
                     size: 18,
                   ),
@@ -1167,11 +1209,15 @@ class _AlertRow extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: alertCount > 0 ? const Color(0xFFFFEBEE) : const Color(0xFFE8F5E9),
+                color: alertCount > 0
+                    ? const Color(0xFFFFEBEE)
+                    : const Color(0xFFE8F5E9),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                alertCount > 0 ? '$alertCount Alert${alertCount != 1 ? 's' : ''}' : 'Normal',
+                alertCount > 0
+                    ? '$alertCount Alert${alertCount != 1 ? 's' : ''}'
+                    : 'Normal',
                 style: GoogleFonts.manrope(
                   fontSize: 10,
                   fontWeight: FontWeight.w800,

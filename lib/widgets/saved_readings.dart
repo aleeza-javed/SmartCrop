@@ -13,7 +13,8 @@ String savedAgeText(int? minutes) {
   if (minutes < 1) return '<1 min';
   if (minutes < 60) return '$minutes min';
   if (minutes < 1440) return '${minutes ~/ 60} h';
-  return '${minutes ~/ 1440} days';
+  final days = minutes ~/ 1440;
+  return days == 1 ? '1 day' : '$days days';
 }
 
 /// The one dashboard-facing view of the monitor's liveness:

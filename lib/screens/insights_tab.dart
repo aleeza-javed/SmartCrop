@@ -11,6 +11,7 @@ import '../services/sensor_service.dart';
 import '../services/weather_service.dart';
 import '../services/location_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/saved_readings.dart';
 
 import 'ai_crop_screen.dart';
 import 'fertilizer_screen.dart';
@@ -21,11 +22,7 @@ class InsightsTab extends StatefulWidget {
   final SensorData? sensorData;
   final String crop;
 
-  const InsightsTab({
-    super.key,
-    this.sensorData,
-    this.crop = 'wheat',
-  });
+  const InsightsTab({super.key, this.sensorData, this.crop = 'wheat'});
 
   @override
   State<InsightsTab> createState() => _InsightsTabState();
@@ -102,14 +99,17 @@ class _InsightsTabState extends State<InsightsTab> {
     final storedVariant = results[1] as String?;
 
     // Fall back to the season the date implies when the user has not chosen.
-    final variant = storedVariant ??
+    final variant =
+        storedVariant ??
         (date == null ? null : profile.suggestedVariantForDate(date)?.name);
 
     final day = date == null
         ? null
-        : DateTime(today.year, today.month, today.day)
-            .difference(DateTime(date.year, date.month, date.day))
-            .inDays;
+        : DateTime(
+            today.year,
+            today.month,
+            today.day,
+          ).difference(DateTime(date.year, date.month, date.day)).inDays;
 
     if (day == null) {
       _setBadge(noDate, live: false);
@@ -152,8 +152,7 @@ class _InsightsTabState extends State<InsightsTab> {
       _growthHasStage ? const Color(0xFF00695C) : AppColors.primary;
 
   Future<void> _loadFieldLocation() async {
-    final location =
-        await LocationService.getSavedLocation();
+    final location = await LocationService.getSavedLocation();
 
     if (!mounted) return;
 
@@ -176,35 +175,32 @@ class _InsightsTabState extends State<InsightsTab> {
 
     if (data == null) return;
 
-    _alerts.run(
-      '${widget.crop}|${SensorService.signatureOf(data)}',
-      () async {
+    _alerts.run('${widget.crop}|${SensorService.signatureOf(data)}', () async {
+      setState(() {
+        _loadingAlerts = true;
+      });
+
+      try {
+        final report = await CropApiService.getFertilizerReport(
+          crop: widget.crop,
+          npk: {'N': data.n, 'P': data.p, 'K': data.k},
+          current: data.toMonitorValues(),
+        );
+
+        if (!mounted) return;
+
         setState(() {
-          _loadingAlerts = true;
+          _alertCount = report.summary.requiredCount;
+          _loadingAlerts = false;
         });
+      } catch (_) {
+        if (!mounted) return;
 
-        try {
-          final report = await CropApiService.getFertilizerReport(
-            crop: widget.crop,
-            npk: {'N': data.n, 'P': data.p, 'K': data.k},
-            current: data.toMonitorValues(),
-          );
-
-          if (!mounted) return;
-
-          setState(() {
-            _alertCount = report.summary.requiredCount;
-            _loadingAlerts = false;
-          });
-        } catch (_) {
-          if (!mounted) return;
-
-          setState(() {
-            _loadingAlerts = false;
-          });
-        }
-      },
-    );
+        setState(() {
+          _loadingAlerts = false;
+        });
+      }
+    });
   }
 
   Future<void> _fetchWeather() async {
@@ -216,8 +212,7 @@ class _InsightsTabState extends State<InsightsTab> {
     }
 
     try {
-      final location =
-          await LocationService.getSavedLocation();
+      final location = await LocationService.getSavedLocation();
 
       if (mounted) {
         setState(() {
@@ -242,16 +237,13 @@ class _InsightsTabState extends State<InsightsTab> {
 
       setState(() {
         _loadingWeather = false;
-        _weatherError =
-            'Unable to load weather data';
+        _weatherError = 'Unable to load weather data';
       });
     }
   }
 
   @override
-  void didUpdateWidget(
-    covariant InsightsTab oldWidget,
-  ) {
+  void didUpdateWidget(covariant InsightsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
 
     if (oldWidget.crop != widget.crop ||
@@ -269,12 +261,13 @@ class _InsightsTabState extends State<InsightsTab> {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding:
-          const EdgeInsets.fromLTRB(16, 20, 16, 32),
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Stored-data mode: insights are derived from the last sensor
+          // write while the live feed is paused, so keep the age label.
+          const SavedReadingsLabel(),
           Text(
             'AI Insights',
             style: GoogleFonts.plusJakartaSans(
@@ -299,11 +292,9 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // WEATHER + IRRIGATION INTELLIGENCE
           // ─────────────────────────────────────────────
-
           _SectionTitle(
             title: 'Weather & Irrigation',
-            subtitle:
-                'Weather forecast combined with live soil conditions',
+            subtitle: 'Weather forecast combined with live soil conditions',
           ),
 
           const SizedBox(height: 14),
@@ -313,9 +304,7 @@ class _InsightsTabState extends State<InsightsTab> {
             sensorData: widget.sensorData,
             loading: _loadingWeather,
             error: _weatherError,
-            locationName:
-                _fieldLocation?.name ??
-                    'Field Location Not Set',
+            locationName: _fieldLocation?.name ?? 'Field Location Not Set',
             onRefresh: _fetchWeather,
           ),
 
@@ -324,11 +313,9 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // AI CROP PREDICTION
           // ─────────────────────────────────────────────
-
           _InsightEntryCard(
             title: 'AI Crop Prediction',
-            subtitle:
-                'Find the best crop for your current soil conditions',
+            subtitle: 'Find the best crop for your current soil conditions',
             icon: Icons.eco_rounded,
             iconBg: const Color(0xFF1B5E20),
             badge: 'Tap to get a suggestion',
@@ -336,9 +323,7 @@ class _InsightsTabState extends State<InsightsTab> {
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => AiCropScreen(
-                  sensorData: widget.sensorData,
-                ),
+                builder: (_) => AiCropScreen(sensorData: widget.sensorData),
               ),
             ),
           ),
@@ -348,7 +333,6 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // FERTILIZER
           // ─────────────────────────────────────────────
-
           _InsightEntryCard(
             title: 'Fertilizer Advisor',
             subtitle:
@@ -379,7 +363,6 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // IRRIGATION SCREEN
           // ─────────────────────────────────────────────
-
           _InsightEntryCard(
             title: 'Irrigation Scheduler',
             subtitle:
@@ -390,9 +373,7 @@ class _InsightsTabState extends State<InsightsTab> {
             badgeColor: const Color(0xFF1565C0),
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(
-                builder: (_) => const IrrigationScreen(),
-              ),
+              MaterialPageRoute(builder: (_) => const IrrigationScreen()),
             ),
           ),
 
@@ -401,11 +382,9 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // GROWTH STAGE TRACKER
           // ─────────────────────────────────────────────
-
           _InsightEntryCard(
             title: 'Growth Stage Tracker',
-            subtitle:
-                'Follow your crop from sowing to harvest',
+            subtitle: 'Follow your crop from sowing to harvest',
             icon: Icons.timeline_rounded,
             iconBg: const Color(0xFF00695C),
             badge: _growthStageBadge,
@@ -430,7 +409,6 @@ class _InsightsTabState extends State<InsightsTab> {
           // ─────────────────────────────────────────────
           // COMING SOON
           // ─────────────────────────────────────────────
-
           Text(
             'Coming Soon',
             style: GoogleFonts.plusJakartaSans(
@@ -445,8 +423,7 @@ class _InsightsTabState extends State<InsightsTab> {
           _ComingSoonCard(
             icon: Icons.pest_control_rounded,
             title: 'Pest & Disease Predictor',
-            subtitle:
-                'Early warning system trained on regional outbreak data',
+            subtitle: 'Early warning system trained on regional outbreak data',
           ),
         ],
       ),
@@ -462,16 +439,12 @@ class _SectionTitle extends StatelessWidget {
   final String title;
   final String subtitle;
 
-  const _SectionTitle({
-    required this.title,
-    required this.subtitle,
-  });
+  const _SectionTitle({required this.title, required this.subtitle});
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment:
-          CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           title,
@@ -523,20 +496,16 @@ class _WeatherIntelligenceCard extends StatelessWidget {
         padding: const EdgeInsets.all(28),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius:
-              BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(18),
           boxShadow: [
             BoxShadow(
-              color:
-                  Colors.black.withValues(alpha: 0.06),
+              color: Colors.black.withValues(alpha: 0.06),
               blurRadius: 12,
               offset: const Offset(0, 3),
             ),
           ],
         ),
-        child: const Center(
-          child: CircularProgressIndicator(),
-        ),
+        child: const Center(child: CircularProgressIndicator()),
       );
     }
 
@@ -545,11 +514,8 @@ class _WeatherIntelligenceCard extends StatelessWidget {
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius:
-              BorderRadius.circular(18),
-          border: Border.all(
-            color: AppColors.outlineVariant,
-          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.outlineVariant),
         ),
         child: Row(
           children: [
@@ -561,63 +527,51 @@ class _WeatherIntelligenceCard extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                error ??
-                    'Weather data unavailable',
+                error ?? 'Weather data unavailable',
                 style: GoogleFonts.manrope(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color:
-                      AppColors.onSurfaceVariant,
+                  color: AppColors.onSurfaceVariant,
                 ),
               ),
             ),
             IconButton(
               onPressed: onRefresh,
-              icon: const Icon(
-                Icons.refresh_rounded,
-              ),
+              icon: const Icon(Icons.refresh_rounded),
             ),
           ],
         ),
       );
     }
 
-    final soilMoisture =
-        sensorData?.soilMoisturePercent ?? 0;
+    final soilMoisture = sensorData?.soilMoisturePercent ?? 0;
 
-    final rainSensor =
-        sensorData?.rainPercent ?? 0;
+    final rainSensor = sensorData?.rainPercent ?? 0;
 
-    final next6hRainProbability =
-        WeatherService.nextHoursRainProbability(
+    final next6hRainProbability = WeatherService.nextHoursRainProbability(
       weather!,
       hours: 6,
     );
 
-    final next6hRain =
-        WeatherService.nextHoursPrecipitation(
+    final next6hRain = WeatherService.nextHoursPrecipitation(
       weather!,
       hours: 6,
     );
 
-    final recommendation =
-        _getRecommendation(
+    final recommendation = _getRecommendation(
       soilMoisture: soilMoisture,
       rainSensor: rainSensor,
-      rainProbability:
-          next6hRainProbability,
+      rainProbability: next6hRainProbability,
       expectedRain: next6hRain,
     );
 
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius:
-            BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-            color:
-                Colors.black.withValues(alpha: 0.06),
+            color: Colors.black.withValues(alpha: 0.06),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),
@@ -628,13 +582,11 @@ class _WeatherIntelligenceCard extends StatelessWidget {
           // ─────────────────────────────────────
           // WEATHER HEADER
           // ─────────────────────────────────────
-
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
               color: AppColors.primary,
-              borderRadius:
-                  const BorderRadius.vertical(
+              borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(18),
               ),
             ),
@@ -642,47 +594,38 @@ class _WeatherIntelligenceCard extends StatelessWidget {
               children: [
                 Text(
                   weather!.weatherIcon,
-                  style:
-                      const TextStyle(fontSize: 36),
+                  style: const TextStyle(fontSize: 36),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
-                    crossAxisAlignment:
-                        CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         locationName,
                         maxLines: 2,
-                        overflow:
-                            TextOverflow.ellipsis,
-                        style:
-                            GoogleFonts.manrope(
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.manrope(
                           fontSize: 11,
                           color: Colors.white70,
-                          fontWeight:
-                              FontWeight.w600,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         '${weather!.temperature.toStringAsFixed(1)}°C',
-                        style:
-                            GoogleFonts.plusJakartaSans(
+                        style: GoogleFonts.plusJakartaSans(
                           fontSize: 28,
-                          fontWeight:
-                              FontWeight.w700,
+                          fontWeight: FontWeight.w700,
                           color: Colors.white,
                         ),
                       ),
                       Text(
                         weather!.condition,
-                        style:
-                            GoogleFonts.manrope(
+                        style: GoogleFonts.manrope(
                           fontSize: 11,
                           color: Colors.white70,
-                          fontWeight:
-                              FontWeight.w500,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
@@ -690,10 +633,7 @@ class _WeatherIntelligenceCard extends StatelessWidget {
                 ),
                 IconButton(
                   onPressed: onRefresh,
-                  icon: const Icon(
-                    Icons.refresh_rounded,
-                    color: Colors.white,
-                  ),
+                  icon: const Icon(Icons.refresh_rounded, color: Colors.white),
                 ),
               ],
             ),
@@ -702,36 +642,29 @@ class _WeatherIntelligenceCard extends StatelessWidget {
           // ─────────────────────────────────────
           // WEATHER METRICS
           // ─────────────────────────────────────
-
           Padding(
-            padding:
-                const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(16),
             child: Row(
               children: [
                 Expanded(
                   child: _WeatherMetric(
-                    icon:
-                        Icons.water_drop_outlined,
+                    icon: Icons.water_drop_outlined,
                     label: 'Humidity',
-                    value:
-                        '${weather!.humidity.toStringAsFixed(0)}%',
+                    value: '${weather!.humidity.toStringAsFixed(0)}%',
                   ),
                 ),
                 Expanded(
                   child: _WeatherMetric(
-                    icon:
-                        Icons.umbrella_outlined,
+                    icon: Icons.umbrella_outlined,
                     label: 'Rain Chance',
-                    value:
-                        '${next6hRainProbability.toStringAsFixed(0)}%',
+                    value: '${next6hRainProbability.toStringAsFixed(0)}%',
                   ),
                 ),
                 Expanded(
                   child: _WeatherMetric(
                     icon: Icons.air_rounded,
                     label: 'Wind',
-                    value:
-                        '${weather!.windSpeed.toStringAsFixed(1)} km/h',
+                    value: '${weather!.windSpeed.toStringAsFixed(1)} km/h',
                   ),
                 ),
               ],
@@ -743,44 +676,27 @@ class _WeatherIntelligenceCard extends StatelessWidget {
           // ─────────────────────────────────────
           // FIELD CONDITIONS
           // ─────────────────────────────────────
-
           Padding(
-            padding:
-                const EdgeInsets.fromLTRB(
-              16,
-              14,
-              16,
-              14,
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
             child: Column(
               children: [
                 Row(
                   children: [
                     Expanded(
                       child: _FieldMetric(
-                        icon:
-                            Icons.grass_rounded,
+                        icon: Icons.grass_rounded,
                         title: 'Soil Moisture',
-                        value:
-                            '${soilMoisture.toStringAsFixed(0)}%',
-                        status:
-                            _soilStatus(
-                          soilMoisture,
-                        ),
+                        value: '${soilMoisture.toStringAsFixed(0)}%',
+                        status: _soilStatus(soilMoisture),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: _FieldMetric(
-                        icon:
-                            Icons.umbrella_rounded,
+                        icon: Icons.umbrella_rounded,
                         title: 'Rain Sensor',
-                        value:
-                            '${rainSensor.toStringAsFixed(0)}%',
-                        status:
-                            _rainSensorStatus(
-                          rainSensor,
-                        ),
+                        value: '${rainSensor.toStringAsFixed(0)}%',
+                        status: _rainSensorStatus(rainSensor),
                       ),
                     ),
                   ],
@@ -798,26 +714,19 @@ class _WeatherIntelligenceCard extends StatelessWidget {
                     const SizedBox(width: 6),
                     Text(
                       'Expected rain next 6 hours',
-                      style:
-                          GoogleFonts.manrope(
+                      style: GoogleFonts.manrope(
                         fontSize: 11,
-                        fontWeight:
-                            FontWeight.w600,
-                        color:
-                            AppColors
-                                .onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.onSurfaceVariant,
                       ),
                     ),
                     const Spacer(),
                     Text(
                       '${next6hRain.toStringAsFixed(1)} mm',
-                      style:
-                          GoogleFonts.plusJakartaSans(
+                      style: GoogleFonts.plusJakartaSans(
                         fontSize: 13,
-                        fontWeight:
-                            FontWeight.w700,
-                        color:
-                            AppColors.onBackground,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.onBackground,
                       ),
                     ),
                   ],
@@ -831,14 +740,10 @@ class _WeatherIntelligenceCard extends StatelessWidget {
           // ─────────────────────────────────────
           // IRRIGATION RECOMMENDATION
           // ─────────────────────────────────────
-
           Padding(
-            padding:
-                const EdgeInsets.all(16),
-            child:
-                _IrrigationRecommendationCard(
-              recommendation:
-                  recommendation,
+            padding: const EdgeInsets.all(16),
+            child: _IrrigationRecommendationCard(
+              recommendation: recommendation,
             ),
           ),
         ],
@@ -852,56 +757,42 @@ class _WeatherIntelligenceCard extends StatelessWidget {
     required double rainProbability,
     required double expectedRain,
   }) {
-    if (soilMoisture < 20 &&
-        rainProbability < 50 &&
-        expectedRain < 2) {
+    if (soilMoisture < 20 && rainProbability < 50 && expectedRain < 2) {
       return const _IrrigationRecommendation(
         title: 'Irrigation Recommended',
         description:
             'Soil moisture is very low and significant rainfall is not expected in the next 6 hours.',
-        icon:
-            Icons.water_drop_rounded,
-        type:
-            _RecommendationType.irrigate,
+        icon: Icons.water_drop_rounded,
+        type: _RecommendationType.irrigate,
       );
     }
 
-    if (soilMoisture < 40 &&
-        (rainProbability >= 50 ||
-            expectedRain >= 2)) {
+    if (soilMoisture < 40 && (rainProbability >= 50 || expectedRain >= 2)) {
       return const _IrrigationRecommendation(
         title: 'Delay Irrigation',
         description:
             'Soil moisture is low, but rainfall is expected. Monitor the field before watering.',
-        icon:
-            Icons.cloudy_snowing,
-        type:
-            _RecommendationType.wait,
+        icon: Icons.cloudy_snowing,
+        type: _RecommendationType.wait,
       );
     }
 
     if (soilMoisture >= 40) {
-      if (rainProbability >= 50 ||
-          expectedRain >= 2) {
+      if (rainProbability >= 50 || expectedRain >= 2) {
         return const _IrrigationRecommendation(
           title: 'No Irrigation Needed',
           description:
               'Soil moisture is adequate and rainfall is also expected.',
-          icon:
-              Icons.check_circle_rounded,
-          type:
-              _RecommendationType.normal,
+          icon: Icons.check_circle_rounded,
+          type: _RecommendationType.normal,
         );
       }
 
       return const _IrrigationRecommendation(
         title: 'No Irrigation Needed',
-        description:
-            'Current soil moisture is within the acceptable range.',
-        icon:
-            Icons.check_circle_rounded,
-        type:
-            _RecommendationType.normal,
+        description: 'Current soil moisture is within the acceptable range.',
+        icon: Icons.check_circle_rounded,
+        type: _RecommendationType.normal,
       );
     }
 
@@ -910,10 +801,8 @@ class _WeatherIntelligenceCard extends StatelessWidget {
         title: 'Delay Irrigation',
         description:
             'The field rain sensor indicates wet conditions. Avoid unnecessary irrigation.',
-        icon:
-            Icons.umbrella_rounded,
-        type:
-            _RecommendationType.wait,
+        icon: Icons.umbrella_rounded,
+        type: _RecommendationType.wait,
       );
     }
 
@@ -921,10 +810,8 @@ class _WeatherIntelligenceCard extends StatelessWidget {
       title: 'Monitor Soil Moisture',
       description:
           'Soil moisture is below the optimal range. Continue monitoring before starting irrigation.',
-      icon:
-          Icons.visibility_rounded,
-      type:
-          _RecommendationType.monitor,
+      icon: Icons.visibility_rounded,
+      type: _RecommendationType.monitor,
     );
   }
 
@@ -960,16 +847,11 @@ class _WeatherMetric extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Icon(
-          icon,
-          size: 20,
-          color: AppColors.primary,
-        ),
+        Icon(icon, size: 20, color: AppColors.primary),
         const SizedBox(height: 5),
         Text(
           value,
-          style:
-              GoogleFonts.plusJakartaSans(
+          style: GoogleFonts.plusJakartaSans(
             fontSize: 13,
             fontWeight: FontWeight.w700,
             color: AppColors.onBackground,
@@ -982,8 +864,7 @@ class _WeatherMetric extends StatelessWidget {
           style: GoogleFonts.manrope(
             fontSize: 9,
             fontWeight: FontWeight.w600,
-            color:
-                AppColors.onSurfaceVariant,
+            color: AppColors.onSurfaceVariant,
           ),
         ),
       ],
@@ -1011,61 +892,44 @@ class _FieldMetric extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding:
-          const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color:
-            AppColors.surfaceContainerLow,
-        borderRadius:
-            BorderRadius.circular(12),
+        color: AppColors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
-          Icon(
-            icon,
-            color: AppColors.primary,
-            size: 20,
-          ),
+          Icon(icon, color: AppColors.primary, size: 20),
           const SizedBox(width: 9),
           Expanded(
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   title,
                   maxLines: 1,
-                  overflow:
-                      TextOverflow.ellipsis,
+                  overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.manrope(
                     fontSize: 9,
-                    fontWeight:
-                        FontWeight.w600,
-                    color:
-                        AppColors
-                            .onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   value,
-                  style:
-                      GoogleFonts.plusJakartaSans(
+                  style: GoogleFonts.plusJakartaSans(
                     fontSize: 15,
-                    fontWeight:
-                        FontWeight.w700,
-                    color:
-                        AppColors.onBackground,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onBackground,
                   ),
                 ),
                 Text(
                   status,
                   style: GoogleFonts.manrope(
                     fontSize: 9,
-                    fontWeight:
-                        FontWeight.w600,
-                    color:
-                        AppColors.primary,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.primary,
                   ),
                 ),
               ],
@@ -1081,12 +945,7 @@ class _FieldMetric extends StatelessWidget {
 // IRRIGATION RECOMMENDATION
 // ═══════════════════════════════════════════════════════════════════════════
 
-enum _RecommendationType {
-  irrigate,
-  wait,
-  normal,
-  monitor,
-}
+enum _RecommendationType { irrigate, wait, normal, monitor }
 
 class _IrrigationRecommendation {
   final String title;
@@ -1102,13 +961,10 @@ class _IrrigationRecommendation {
   });
 }
 
-class _IrrigationRecommendationCard
-    extends StatelessWidget {
+class _IrrigationRecommendationCard extends StatelessWidget {
   final _IrrigationRecommendation recommendation;
 
-  const _IrrigationRecommendationCard({
-    required this.recommendation,
-  });
+  const _IrrigationRecommendationCard({required this.recommendation});
 
   @override
   Widget build(BuildContext context) {
@@ -1118,84 +974,64 @@ class _IrrigationRecommendationCard
     switch (recommendation.type) {
       case _RecommendationType.irrigate:
         color = const Color(0xFF0D47A1);
-        background =
-            const Color(0xFFE3F2FD);
+        background = const Color(0xFFE3F2FD);
         break;
 
       case _RecommendationType.wait:
         color = const Color(0xFFE65100);
-        background =
-            const Color(0xFFFFF3E0);
+        background = const Color(0xFFFFF3E0);
         break;
 
       case _RecommendationType.normal:
         color = AppColors.primary;
-        background =
-            const Color(0xFFE8F5E9);
+        background = const Color(0xFFE8F5E9);
         break;
 
       case _RecommendationType.monitor:
         color = const Color(0xFF6A1B9A);
-        background =
-            const Color(0xFFF3E5F5);
+        background = const Color(0xFFF3E5F5);
         break;
     }
 
     return Container(
-      padding:
-          const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: background,
-        borderRadius:
-            BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color:
-                  color.withValues(alpha: 0.12),
-              borderRadius:
-                  BorderRadius.circular(11),
+              color: color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(11),
             ),
-            child: Icon(
-              recommendation.icon,
-              color: color,
-              size: 21,
-            ),
+            child: Icon(recommendation.icon, color: color, size: 21),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   recommendation.title,
-                  style:
-                      GoogleFonts.plusJakartaSans(
+                  style: GoogleFonts.plusJakartaSans(
                     fontSize: 13,
-                    fontWeight:
-                        FontWeight.w800,
+                    fontWeight: FontWeight.w800,
                     color: color,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   recommendation.description,
-                  style:
-                      GoogleFonts.manrope(
+                  style: GoogleFonts.manrope(
                     fontSize: 10.5,
                     height: 1.45,
-                    fontWeight:
-                        FontWeight.w500,
-                    color:
-                        AppColors
-                            .onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -1211,8 +1047,7 @@ class _IrrigationRecommendationCard
 // INSIGHT ENTRY CARD
 // ═══════════════════════════════════════════════════════════════════════════
 
-class _InsightEntryCard
-    extends StatelessWidget {
+class _InsightEntryCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final IconData icon;
@@ -1240,21 +1075,15 @@ class _InsightEntryCard
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding:
-            const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius:
-              BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(18),
           boxShadow: [
             BoxShadow(
-              color:
-                  Colors.black.withValues(
-                alpha: 0.06,
-              ),
+              color: Colors.black.withValues(alpha: 0.06),
               blurRadius: 12,
-              offset:
-                  const Offset(0, 3),
+              offset: const Offset(0, 3),
             ),
           ],
         ),
@@ -1265,74 +1094,50 @@ class _InsightEntryCard
               height: 52,
               decoration: BoxDecoration(
                 color: iconBg,
-                borderRadius:
-                    BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(14),
               ),
-              child: Icon(
-                icon,
-                color: Colors.white,
-                size: 26,
-              ),
+              child: Icon(icon, color: Colors.white, size: 26),
             ),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
-                crossAxisAlignment:
-                    CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     title,
-                    style:
-                        GoogleFonts.plusJakartaSans(
+                    style: GoogleFonts.plusJakartaSans(
                       fontSize: 15,
-                      fontWeight:
-                          FontWeight.w700,
-                      color:
-                          AppColors.onBackground,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.onBackground,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     subtitle,
-                    style:
-                        GoogleFonts.manrope(
+                    style: GoogleFonts.manrope(
                       fontSize: 11,
-                      color:
-                          AppColors
-                              .onSurfaceVariant,
-                      fontWeight:
-                          FontWeight.w500,
+                      color: AppColors.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
                       height: 1.4,
                     ),
                   ),
                   const SizedBox(height: 10),
                   if (badge != null) ...[
                     Container(
-                      padding:
-                          const EdgeInsets.symmetric(
+                      padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 4,
                       ),
-                      decoration:
-                          BoxDecoration(
-                        color: badgeColor
-                            .withValues(
-                          alpha: 0.1,
-                        ),
-                        borderRadius:
-                            BorderRadius.circular(
-                          999,
-                        ),
+                      decoration: BoxDecoration(
+                        color: badgeColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
                         badge!,
-                        style:
-                            GoogleFonts.manrope(
+                        style: GoogleFonts.manrope(
                           fontSize: 11,
-                          fontWeight:
-                              FontWeight.w700,
-                          color:
-                              badgeColor,
+                          fontWeight: FontWeight.w700,
+                          color: badgeColor,
                         ),
                       ),
                     ),
@@ -1342,8 +1147,7 @@ class _InsightEntryCard
             ),
             const SizedBox(width: 8),
             const Icon(
-              Icons
-                  .arrow_forward_ios_rounded,
+              Icons.arrow_forward_ios_rounded,
               size: 16,
               color: AppColors.outline,
             ),
@@ -1358,8 +1162,7 @@ class _InsightEntryCard
 // COMING SOON CARD
 // ═══════════════════════════════════════════════════════════════════════════
 
-class _ComingSoonCard
-    extends StatelessWidget {
+class _ComingSoonCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
@@ -1373,92 +1176,57 @@ class _ComingSoonCard
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding:
-          const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color:
-            AppColors.surfaceContainerLow,
-        borderRadius:
-            BorderRadius.circular(16),
-        border: Border.all(
-          color:
-              AppColors.outlineVariant,
-          width: 1,
-        ),
+        color: AppColors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.outlineVariant, width: 1),
       ),
       child: Row(
         children: [
           Container(
             width: 42,
             height: 42,
-            decoration:
-                BoxDecoration(
-              color:
-                  AppColors.outlineVariant
-                      .withValues(
-                alpha: 0.5,
-              ),
-              borderRadius:
-                  BorderRadius.circular(
-                12,
-              ),
+            decoration: BoxDecoration(
+              color: AppColors.outlineVariant.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(
-              icon,
-              color: AppColors.outline,
-              size: 20,
-            ),
+            child: Icon(icon, color: AppColors.outline, size: 20),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
                     Flexible(
                       child: Text(
                         title,
-                        overflow:
-                            TextOverflow.ellipsis,
-                        style:
-                            GoogleFonts.plusJakartaSans(
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.plusJakartaSans(
                           fontSize: 13,
-                          fontWeight:
-                              FontWeight.w700,
-                          color:
-                              AppColors
-                                  .onSurfaceVariant,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.onSurfaceVariant,
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Container(
-                      padding:
-                          const EdgeInsets.symmetric(
+                      padding: const EdgeInsets.symmetric(
                         horizontal: 7,
                         vertical: 2,
                       ),
-                      decoration:
-                          BoxDecoration(
-                        color:
-                            AppColors
-                                .outlineVariant,
-                        borderRadius:
-                            BorderRadius.circular(
-                          999,
-                        ),
+                      decoration: BoxDecoration(
+                        color: AppColors.outlineVariant,
+                        borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
                         'Soon',
-                        style:
-                            GoogleFonts.manrope(
+                        style: GoogleFonts.manrope(
                           fontSize: 9,
-                          fontWeight:
-                              FontWeight.w700,
-                          color:
-                              AppColors.outline,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.outline,
                         ),
                       ),
                     ),
@@ -1467,13 +1235,10 @@ class _ComingSoonCard
                 const SizedBox(height: 3),
                 Text(
                   subtitle,
-                  style:
-                      GoogleFonts.manrope(
+                  style: GoogleFonts.manrope(
                     fontSize: 11,
-                    color:
-                        AppColors.outline,
-                    fontWeight:
-                        FontWeight.w500,
+                    color: AppColors.outline,
+                    fontWeight: FontWeight.w500,
                     height: 1.4,
                   ),
                 ),
