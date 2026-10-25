@@ -7,6 +7,7 @@ import '../models/alert_rule.dart';
 import '../services/alert_monitor_service.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
+import '../services/saved_readings_service.dart';
 import 'edit_profile_screen.dart';
 import 'my_fields_screen.dart';
 import 'connected_sensors_screen.dart';
@@ -23,6 +24,31 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   final AuthService _authService = AuthService();
+
+  @override
+  void initState() {
+    super.initState();
+    // Keep the subtitle in step with the setting (the dashboard banner
+    // button can flip it too).
+    SavedReadingsService.instance.enabled.addListener(_onSavedModeChanged);
+  }
+
+  @override
+  void dispose() {
+    SavedReadingsService.instance.enabled.removeListener(_onSavedModeChanged);
+    super.dispose();
+  }
+
+  void _onSavedModeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleSavedReadings() => SavedReadingsService.instance.set(
+    !SavedReadingsService.instance.enabled.value,
+  );
+
+  String _savedReadingsSubtitle() =>
+      SavedReadingsService.instance.enabled.value ? 'On' : 'Off';
 
   Future<void> _logout() async {
     await _authService.logout();
@@ -73,10 +99,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 // Edit Profile Button
                 Container(
                   decoration: BoxDecoration(
-                    border: Border.all(
-                      color: AppColors.primary,
-                      width: 2,
-                    ),
+                    border: Border.all(color: AppColors.primary, width: 2),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Material(
@@ -137,9 +160,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   subtitle: '3 Active',
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const MyFieldsScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const MyFieldsScreen()),
                   ),
                 ),
 
@@ -172,6 +193,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
+
+                const SizedBox(height: 12),
+
+                _SettingCard(
+                  icon: Icons.save_outlined,
+                  iconColor: AppColors.secondary,
+                  title: 'Use saved readings when the sensor is offline',
+                  subtitle: _savedReadingsSubtitle(),
+                  onTap: _toggleSavedReadings,
+                ),
               ],
             ),
           ),
@@ -203,9 +234,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   title: 'Help Center',
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const HelpCenterScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const HelpCenterScreen()),
                   ),
                 ),
 
@@ -340,8 +369,8 @@ class _DebugActionsCard extends StatelessWidget {
   Future<void> _sendTestNotification(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final enabledNow =
-          await NotificationService.instance.areNotificationsEnabled();
+      final enabledNow = await NotificationService.instance
+          .areNotificationsEnabled();
       final rule = AlertRule(
         key: 'N',
         label: 'Nitrogen',
@@ -361,17 +390,22 @@ class _DebugActionsCard extends StatelessWidget {
         ),
         crop: 'debug',
       );
-      messenger.showSnackBar(SnackBar(
-        content: Text(
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
             'Test notification posted (real path, bypassing limiter). '
-            'areNotificationsEnabled: $enabledNow'),
-        backgroundColor: AppColors.primary,
-      ));
+            'areNotificationsEnabled: $enabledNow',
+          ),
+          backgroundColor: AppColors.primary,
+        ),
+      );
     } catch (e) {
-      messenger.showSnackBar(SnackBar(
-        content: Text('Test notification failed: $e'),
-        backgroundColor: AppColors.error,
-      ));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Test notification failed: $e'),
+          backgroundColor: AppColors.error,
+        ),
+      );
     }
   }
 
@@ -383,16 +417,22 @@ class _DebugActionsCard extends StatelessWidget {
     try {
       await AlertMonitorService.instance.resetAlertState();
       await AlertMonitorService.instance.flush();
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Alert state cleared: cooldowns, bands, dwell. '
-            'Next reading is evaluated as the first.'),
-        backgroundColor: AppColors.primary,
-      ));
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Alert state cleared: cooldowns, bands, dwell. '
+            'Next reading is evaluated as the first.',
+          ),
+          backgroundColor: AppColors.primary,
+        ),
+      );
     } catch (e) {
-      messenger.showSnackBar(SnackBar(
-        content: Text('Reset failed: $e'),
-        backgroundColor: AppColors.error,
-      ));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Reset failed: $e'),
+          backgroundColor: AppColors.error,
+        ),
+      );
     }
   }
 
@@ -461,10 +501,7 @@ class _SettingCard extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            border: Border.all(
-              color: const Color(0xFFBFCABA),
-              width: 1,
-            ),
+            border: Border.all(color: const Color(0xFFBFCABA), width: 1),
             borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(

@@ -8,7 +8,9 @@ import '../services/active_crop_service.dart';
 import '../services/alert_monitor_service.dart';
 import '../services/crop_threshold_service.dart';
 import '../services/notification_history_service.dart';
+import '../services/saved_readings_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/saved_readings.dart';
 import 'sensors_screen.dart';
 import 'insights_tab.dart';
 import 'ai_crop_screen.dart';
@@ -277,7 +279,14 @@ class _HomeTab extends StatelessWidget {
               valueListenable: liveness,
               builder: (context, state, _) => Column(
                 children: [
-                  if (!state.isLive) _SensorLivenessBanner(state: state),
+                  // Banner (mode off) / saved chip (mode on) / nothing
+                  // while live - the shared view owns the rules.
+                  SavedReadingsBannerView(
+                    state: state,
+                    savedMode: SavedReadingsService.instance.enabled,
+                    onEnableSaved: () =>
+                        SavedReadingsService.instance.set(true),
+                  ),
                   if (!state.isLive) const SizedBox(height: 16),
                 ],
               ),
@@ -592,58 +601,6 @@ class _GreetingWeatherRow extends StatelessWidget {
 }
 
 // ─── Main Field Card ──────────────────────────────────────────────────────────
-
-/// Small dashboard banner for a paused or unverified sensor feed
-/// (AlertMonitorService.liveness): offline shows how old the stored data
-/// is, unverified means the app just started and no live publish has been
-/// proven yet. Hidden while the feed is live.
-class _SensorLivenessBanner extends StatelessWidget {
-  final MonitorLivenessState state;
-  const _SensorLivenessBanner({required this.state});
-
-  @override
-  Widget build(BuildContext context) {
-    final offline = state.mode == MonitorLiveness.offline;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      decoration: BoxDecoration(
-        color: offline
-            ? AppColors.errorContainer
-            : AppColors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: offline ? AppColors.errorContainer : AppColors.outlineVariant,
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            offline ? Icons.wifi_off : Icons.sensors,
-            size: 18,
-            color: offline ? AppColors.error : AppColors.onSurfaceVariant,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              offline
-                  ? ((state.minutesAgo ?? 0) > 0
-                        ? 'Sensor data is ${state.minutesAgo} min old: alerts paused'
-                        : 'Sensor data is not updating: alerts paused')
-                  : 'Waiting for live sensor data',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: offline
-                    ? AppColors.onErrorContainer
-                    : AppColors.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 class _MainFieldCard extends StatelessWidget {
   final SensorData? sensorData;
