@@ -4,6 +4,9 @@ import 'package:smart_crop/models/alert_rule.dart';
 import 'package:smart_crop/models/notification_record.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
+import 'package:smart_crop/services/notification_service.dart';
+
+import 'notification_harness.dart';
 
 /// Builds a reading. Named params default to healthy values so each test
 /// only states the parameter it is exercising.
@@ -120,12 +123,16 @@ List<AlertRule> wheatRules() => [
     ];
 
 /// Fresh monitor over a fresh mock storage. Every test gets its own instance
-/// and its own clock, so state never leaks between cases.
+/// and its own clock, so state never leaks between cases. The notification
+/// harness is installed so cooldown behaviour can be exercised end to end:
+/// cooldown stamps only install when a notification is actually delivered.
 Future<AlertMonitorService> boot({
   List<AlertRule>? rules,
   String? crop,
   DateTime Function()? now,
 }) async {
+  installNotificationHarnessWithTearDown();
+  await NotificationService.instance.init();
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
   final monitor = AlertMonitorService(
@@ -142,6 +149,8 @@ final _moistureRule =
     defaultAlertRules.firstWhere((r) => r.key == 'soil_moisture');
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('AlertRule.classify', () {
     // 40-70 %, buffer 10
     test('inside range is normal', () {
@@ -231,39 +240,39 @@ void main() {
       final clock = Clock();
       final monitor =
           await boot(rules: wheatRules(), crop: 'wheat', now: () => clock());
-      monitor.evaluate(wheatReading());
-      monitor.evaluate(wheatReading(n: 90));
-      monitor.evaluate(wheatReading(n: 90));
-      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1),
+      await monitor.onReading(wheatReading());
+      await monitor.onReading(wheatReading(n: 90));
+      await monitor.onReading(wheatReading(n: 90));
+      expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1),
           reason: 'third consecutive abnormal reading fires the alert');
 
       // Still low ten simulated minutes later: completely silent.
       clock.advance(const Duration(minutes: 10));
       for (var i = 0; i < 20; i++) {
-        expect(monitor.evaluate(wheatReading(n: 90 + i * 0.1)), isEmpty);
+        expect(await monitor.onReading(wheatReading(n: 90 + i * 0.1)), isEmpty);
       }
 
       // 61 minutes after the alert: exactly one refresh, not a burst.
       clock.advance(const Duration(minutes: 49));
-      expect(monitor.evaluate(wheatReading(n: 90)), isEmpty,
+      expect(await monitor.onReading(wheatReading(n: 90)), isEmpty,
           reason: '59 minutes in, still cooling down');
       clock.advance(const Duration(minutes: 2));
-      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1),
+      expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1),
           reason: 'past 60 minutes the condition may re-alert');
-      expect(monitor.evaluate(wheatReading(n: 91)), isEmpty,
+      expect(await monitor.onReading(wheatReading(n: 91)), isEmpty,
           reason: 'the refresh restarts its own cooldown');
     });
 
     test('escalation within the same direction does not re-notify', () async {
       final monitor = await boot(crop: 'wheat');
-      monitor.evaluate(reading());
-      monitor.evaluate(reading(soilMoisture: 35));
-      monitor.evaluate(reading(soilMoisture: 35));
-      monitor.evaluate(reading(soilMoisture: 35)); // warning fires
+      await monitor.onReading(reading());
+      await monitor.onReading(reading(soilMoisture: 35));
+      await monitor.onReading(reading(soilMoisture: 35));
+      await monitor.onReading(reading(soilMoisture: 35)); // warning fires
 
       // Escalating warning -> critical keeps the same low/high wording, so
       // it must not produce a second notification.
-      final escalation = monitor.evaluate(reading(soilMoisture: 10));
+      final escalation = await monitor.onReading(reading(soilMoisture: 10));
       expect(escalation, isEmpty);
       expect(monitor.statusOf('soil_moisture'), AlertStatus.critical,
           reason: 'the band itself does move to critical');
@@ -284,7 +293,8 @@ void main() {
         // [40, 70] but not past the 45 hysteresis line - so the band holds.
         final value = i.isEven ? 39.5 : 44.0;
         clock.advance(const Duration(seconds: 10));
-        for (final event in monitor.evaluate(reading(soilMoisture: value))) {
+        final delivered = await monitor.onReading(reading(soilMoisture: value));
+        for (final event in delivered) {
           if (event.isRecovery) {
             recoveries++;
           } else {
@@ -299,16 +309,16 @@ void main() {
 
     test('recovery fires once, then goes quiet', () async {
       final monitor = await boot(rules: wheatRules(), crop: 'wheat');
-      monitor.evaluate(wheatReading());
-      monitor.evaluate(wheatReading(n: 90));
-      monitor.evaluate(wheatReading(n: 90));
-      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+      await monitor.onReading(wheatReading());
+      await monitor.onReading(wheatReading(n: 90));
+      await monitor.onReading(wheatReading(n: 90));
+      expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1));
 
-      final recovered = monitor.evaluate(wheatReading(n: 118));
+      final recovered = await monitor.onReading(wheatReading(n: 118));
       expect(recovered.single.status, AlertStatus.normal);
       expect(recovered.single.isRecovery, isTrue);
 
-      expect(monitor.evaluate(wheatReading(n: 119)), isEmpty);
+      expect(await monitor.onReading(wheatReading(n: 119)), isEmpty);
     });
 
     test('recovery needs the hysteresis margin and a previously sent alert',
@@ -319,37 +329,37 @@ void main() {
 
       // Nothing was ever alerted: re-entering the range resets the band
       // without any recovery notification.
-      monitor.evaluate(reading(soilMoisture: 39));
-      expect(monitor.evaluate(reading(soilMoisture: 50)), isEmpty,
+      await monitor.onReading(reading(soilMoisture: 39));
+      expect(await monitor.onReading(reading(soilMoisture: 50)), isEmpty,
           reason: 'no alert was sent, so nothing to recover from');
       expect(monitor.statusOf('soil_moisture'), AlertStatus.normal);
 
       // With a sent alert: re-entry without the margin stays abnormal.
-      monitor.evaluate(reading(soilMoisture: 39));
-      monitor.evaluate(reading(soilMoisture: 39));
-      expect(monitor.evaluate(reading(soilMoisture: 39)), hasLength(1));
-      expect(monitor.evaluate(reading(soilMoisture: 42)), isEmpty,
+      await monitor.onReading(reading(soilMoisture: 39));
+      await monitor.onReading(reading(soilMoisture: 39));
+      expect(await monitor.onReading(reading(soilMoisture: 39)), hasLength(1));
+      expect(await monitor.onReading(reading(soilMoisture: 42)), isEmpty,
           reason: 'inside [40, 70] but not past the 45 hysteresis line');
       expect(monitor.statusOf('soil_moisture'), AlertStatus.warning,
           reason: 'band is held until the hysteresis margin is cleared');
-      final recovered = monitor.evaluate(reading(soilMoisture: 50));
+      final recovered = await monitor.onReading(reading(soilMoisture: 50));
       expect(recovered.single.isRecovery, isTrue);
     });
 
     test('recovery has its own cooldown', () async {
       final clock = Clock();
       final monitor = await boot(rules: wheatRules(), crop: 'wheat', now: () => clock());
-      monitor.evaluate(wheatReading());
-      monitor.evaluate(wheatReading(n: 90));
-      monitor.evaluate(wheatReading(n: 90));
-      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+      await monitor.onReading(wheatReading());
+      await monitor.onReading(wheatReading(n: 90));
+      await monitor.onReading(wheatReading(n: 90));
+      expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1));
 
-      expect(monitor.evaluate(wheatReading(n: 118)), hasLength(1),
+      expect(await monitor.onReading(wheatReading(n: 118)), hasLength(1),
           reason: 'settled recovery posts (silently, in production)');
       // Dip and recover again within the recovered cooldown: silent.
-      monitor.evaluate(wheatReading(n: 90));
-      monitor.evaluate(wheatReading(n: 90));
-      expect(monitor.evaluate(wheatReading(n: 118)), isEmpty,
+      await monitor.onReading(wheatReading(n: 90));
+      await monitor.onReading(wheatReading(n: 90));
+      expect(await monitor.onReading(wheatReading(n: 118)), isEmpty,
           reason: 'second recovery inside the cooldown is suppressed');
       expect(monitor.statusOf('N'), AlertStatus.normal,
           reason: 'the band still transitions even when the ping is waived');
@@ -393,6 +403,8 @@ void main() {
 
     test('a restart does not re-alert inside the cooldown, and re-alerts after',
         () async {
+      installNotificationHarnessWithTearDown();
+      await NotificationService.instance.init();
       final clock = Clock();
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -404,10 +416,10 @@ void main() {
         prefs: prefs,
       );
       await first.ready;
-      first.evaluate(wheatReading()); // baseline
-      first.evaluate(wheatReading(n: 90));
-      first.evaluate(wheatReading(n: 90));
-      expect(first.evaluate(wheatReading(n: 90)), hasLength(1));
+      await first.onReading(wheatReading()); // baseline
+      await first.onReading(wheatReading(n: 90));
+      await first.onReading(wheatReading(n: 90));
+      expect(await first.onReading(wheatReading(n: 90)), hasLength(1));
       await first.flush();
 
       // New instance over the same storage, 5 minutes later: dwell is
@@ -420,15 +432,15 @@ void main() {
         prefs: prefs,
       );
       await second.ready;
-      expect(second.evaluate(wheatReading(n: 90)), isEmpty,
+      expect(await second.onReading(wheatReading(n: 90)), isEmpty,
           reason: 'restart must not re-fire an alert within its cooldown');
-      expect(second.evaluate(wheatReading(n: 90)), isEmpty);
+      expect(await second.onReading(wheatReading(n: 90)), isEmpty);
 
       // 61 minutes after the original alert: one re-alert, not a burst.
       clock.advance(const Duration(minutes: 56));
-      final events = second.evaluate(wheatReading(n: 90));
+      final events = await second.onReading(wheatReading(n: 90));
       expect(events, hasLength(1));
-      expect(second.evaluate(wheatReading(n: 91)), isEmpty);
+      expect(await second.onReading(wheatReading(n: 91)), isEmpty);
       expect(second.statusOf('N'), AlertStatus.critical);
     });
 
@@ -682,12 +694,12 @@ void main() {
     test('with wheat rules, staying low does not re-notify in the window',
         () async {
       final monitor = await boot(rules: wheatRules(), crop: 'wheat');
-      monitor.evaluate(wheatReading()); // baseline
-      monitor.evaluate(wheatReading(n: 90));
-      monitor.evaluate(wheatReading(n: 90));
-      expect(monitor.evaluate(wheatReading(n: 90)), hasLength(1));
+      await monitor.onReading(wheatReading()); // baseline
+      await monitor.onReading(wheatReading(n: 90));
+      await monitor.onReading(wheatReading(n: 90));
+      expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1));
       for (var i = 0; i < 25; i++) {
-        expect(monitor.evaluate(wheatReading(n: 88 + i * 0.1)), isEmpty,
+        expect(await monitor.onReading(wheatReading(n: 88 + i * 0.1)), isEmpty,
             reason: 'no repeat while inside the cooldown window');
       }
     });

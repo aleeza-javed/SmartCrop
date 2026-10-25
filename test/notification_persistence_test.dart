@@ -421,7 +421,10 @@ void main() {
       }
 
       expect(_shownCount, 10, reason: 'queued, not dropped');
-      final ids = _shown.map((c) => c.arguments['id'] as int).toList();
+      // Delivery gating now also consults the channel at run time, so the
+      // recorded calls include non-show traffic; assert ids on shows only.
+      final shows = _shown.where((c) => c.method == 'show');
+      final ids = shows.map((c) => c.arguments['id'] as int).toList();
       expect(ids.toSet(), hasLength(10),
           reason: 'one distinct id per (crop, parameter)');
 

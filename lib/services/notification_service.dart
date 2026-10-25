@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../models/alert_rule.dart';
@@ -29,10 +30,24 @@ import 'notification_history_service.dart';
 ///   [globalLimiterInterval] across the whole app. Excess notifications are
 ///   queued and drained with the required spacing rather than dropped, and
 ///   the history records exactly what was actually shown.
+/// * Delivery gating: nothing is queued while the OS says notifications are
+///   disabled (or the Android alert/recovery channel was turned down to
+///   none), and the calling side learns the outcome - [showAlert] reports
+///   whether the plugin accepted the post, [showAll] returns only the
+///   delivered events. The monitor keys its cooldowns off that, so the
+///   cooldown clock starts at *delivery*, not at decision time; blocked
+///   conditions stay pending.
+/// * An in-flight guard: one (crop, parameter, direction) condition cannot
+///   be queued twice while a post is queued or draining.
 ///
 /// Two channels keep the two situations separable in system settings: an
 /// urgent one for alerts and a quiet one for recoveries, so a return to
 /// normal never makes a noise.
+///
+/// A lifecycle observer re-runs the enabled check at app resume and after
+/// init's permission request resolves, invoking [onNotificationsEnabled]
+/// so pending deliveries can be retried. No timers, no polling: the only
+/// triggers are init and `resumed`.
 class NotificationService {
   static final NotificationService instance = NotificationService._();
 
@@ -45,6 +60,16 @@ class NotificationService {
 
   /// Set false to mute all alerts without tearing down the plugin.
   bool enabled = true;
+
+  /// Invoked when notifications are (back) available to show: once at the
+  /// end of [init] - right after the permission request resolves - and on
+  /// every app resume via a lifecycle observer. `main.dart` wires it up to
+  /// `AlertMonitorService.deliverPending` (blocked conditions stay pending
+  /// and deliver once the OS allows). Nullable; late failures in the hook
+  /// are logged and swallowed, and no timers or polling are involved.
+  Future<void> Function()? onNotificationsEnabled;
+
+  WidgetsBindingObserver? _lifecycleObserver;
 
   /// Injectable clock. Tests pin it so the limiter's spacing is simulated,
   /// not waited out.
@@ -72,14 +97,18 @@ class NotificationService {
   DateTime? _lastPostedAt;
   bool _draining = false;
 
+  /// (crop, parameter, direction) keys with a post queued or in the drain,
+  /// so a later evaluation of the same condition cannot queue a twin.
+  final Set<String> _inFlight = {};
+
   /// Per-id time of the last *completed* post, diagnostics only.
   final Map<int, DateTime> _postedTimes = {};
 
   static const String _alertChannelId = 'smartcrop_alerts';
   static const String _recoveryChannelId = 'smartcrop_recovery';
 
-  static const AndroidNotificationDetails _alertDetails =
-      AndroidNotificationDetails(
+  static const AndroidNotificationDetails
+  _alertDetails = AndroidNotificationDetails(
     _alertChannelId,
     'Crop alerts',
     channelDescription:
@@ -94,14 +123,14 @@ class NotificationService {
 
   static const AndroidNotificationDetails _recoveryDetails =
       AndroidNotificationDetails(
-    _recoveryChannelId,
-    'Resolved alerts',
-    channelDescription: 'Readings that returned to their safe range.',
-    importance: Importance.defaultImportance,
-    priority: Priority.defaultPriority,
-    playSound: false,
-    enableVibration: false,
-  );
+        _recoveryChannelId,
+        'Resolved alerts',
+        channelDescription: 'Readings that returned to their safe range.',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+        playSound: false,
+        enableVibration: false,
+      );
 
   /// Initialises the plugin and, on Android 13+ / iOS, asks for the runtime
   /// notification permission. Safe to call more than once.
@@ -143,9 +172,29 @@ class NotificationService {
         defaultTargetPlatform == TargetPlatform.iOS) {
       final granted = await requestPermission();
       debugPrint('NotificationService: permission granted: $granted');
+      await _listenForEnabled();
       return granted;
     }
+    await _listenForEnabled();
     return true;
+  }
+
+  /// Fires [onNotificationsEnabled] when the OS currently allows
+  /// notifications: at the end of init (right after the permission request
+  /// resolves) and on every app resume. Failures inside the hook must not
+  /// break the caller's own flow.
+  Future<void> _listenForEnabled() async {
+    if (_lifecycleObserver == null && !kIsWeb) {
+      _lifecycleObserver = _EnableCheckObserver(_listenForEnabled);
+      WidgetsBinding.instance.addObserver(_lifecycleObserver!);
+    }
+    try {
+      if (await areNotificationsEnabled()) {
+        await onNotificationsEnabled?.call();
+      }
+    } catch (e) {
+      debugPrint('NotificationService: enabled-hook failed: $e');
+    }
   }
 
   /// Whether the OS currently allows notifications to be shown at all.
@@ -157,13 +206,17 @@ class NotificationService {
     if (kIsWeb || !_initialized) return false;
     try {
       if (defaultTargetPlatform == TargetPlatform.android) {
-        final android = _plugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
+        final android = _plugin
+            .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
         return await android?.areNotificationsEnabled() ?? true;
       }
       if (defaultTargetPlatform == TargetPlatform.iOS) {
-        final ios = _plugin.resolvePlatformSpecificImplementation<
-            IOSFlutterLocalNotificationsPlugin>();
+        final ios = _plugin
+            .resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
         final permissions = await ios?.checkPermissions();
         return permissions?.isEnabled ?? true;
       }
@@ -180,17 +233,17 @@ class NotificationService {
     if (kIsWeb) return false;
     try {
       if (defaultTargetPlatform == TargetPlatform.iOS) {
-        final ios = _plugin.resolvePlatformSpecificImplementation<
-            IOSFlutterLocalNotificationsPlugin>();
-        await ios?.requestPermissions(
-          alert: true,
-          badge: true,
-          sound: true,
-        );
+        final ios = _plugin
+            .resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
+        await ios?.requestPermissions(alert: true, badge: true, sound: true);
         return true;
       }
-      final android = _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       final granted = await android?.requestNotificationsPermission();
       debugPrint('NotificationService: permission request result: $granted');
       return granted ?? true;
@@ -206,42 +259,126 @@ class NotificationService {
   static int idFor(String crop, String parameter) =>
       ('$crop|$parameter').hashCode & 0x7fffffff;
 
-  /// Posts one alert, subject to the global limiter, and records it in the
-  /// history.
+  /// Posts one alert, subject to delivery gating and the global limiter,
+  /// and records it in the history only when the plugin accepted the post.
   ///
   /// [crop] prefixes the title so a user running several fields can tell the
   /// notifications apart (see `NotificationRecord.fromEvent`).
-  Future<void> showAlert(AlertEvent event, {String? crop}) async {
+  ///
+  /// Returns true when the notification was actually delivered (the OS
+  /// check passed, nothing was already in flight for this condition, and
+  /// the plugin `show` completed without error). Returns false when the
+  /// post was dropped - not initialized, muted, notifications disabled,
+  /// the platform channel turned off, or the same condition already
+  /// queued/draining - in which case nothing is queued and no history row
+  /// is written.
+  Future<bool> showAlert(AlertEvent event, {String? crop}) async {
     if (!_initialized || !enabled) {
-      // Was previously silent: a muted or unfinished setup just made an
-      // event disappear. Keep that behaviour, but say why in the log.
-      debugPrint('NotificationService: drop '
-          '${event.rule.key} (${event.title}): '
-          '${!_initialized ? 'not initialized' : 'muted'}');
-      return;
+      // A muted or unfinished setup makes an event disappear; say why in
+      // the log.
+      debugPrint(
+        'NotificationService: drop '
+        '${event.rule.key} (${event.title}): '
+        '${!_initialized ? 'not initialized' : 'muted'}',
+      );
+      return false;
     }
 
-    final record = NotificationRecord.fromEvent(event, crop: crop);
-    await _post(_QueuedPost(
-      id: idFor(record.crop, event.rule.key),
-      title: record.title,
-      body: record.body,
-      details: NotificationDetails(
-        android: event.isRecovery ? _recoveryDetails : _alertDetails,
-      ),
-      payload: event.rule.key,
-      record: record,
-    ));
+    final blockedBy = await _blockedReason(event);
+    if (blockedBy != null) {
+      debugPrint(
+        'NotificationService: drop ${event.rule.key} (${event.title}): '
+        '$blockedBy',
+      );
+      return false;
+    }
+
+    final flightKey = _flightKey(event, crop);
+    if (!_inFlight.add(flightKey)) {
+      debugPrint(
+        'NotificationService: drop ${event.rule.key} (${event.title}): '
+        'condition already queued or in flight',
+      );
+      return false;
+    }
+
+    try {
+      final record = NotificationRecord.fromEvent(event, crop: crop);
+      final post = _QueuedPost(
+        id: idFor(record.crop, event.rule.key),
+        title: record.title,
+        body: record.body,
+        details: NotificationDetails(
+          android: event.isRecovery ? _recoveryDetails : _alertDetails,
+        ),
+        payload: event.rule.key,
+        record: record,
+      );
+      await _post(post);
+      return post.delivered;
+    } finally {
+      _inFlight.remove(flightKey);
+    }
   }
 
-  /// Posts a batch, most severe first so the critical reading is the one the
-  /// user notices.
-  Future<void> showAll(Iterable<AlertEvent> events, {String? crop}) async {
+  /// Why the post must not be queued, or null when the OS and the channel
+  /// state both allow one. Never throws.
+  Future<String?> _blockedReason(AlertEvent event) async {
+    if (!await areNotificationsEnabled()) {
+      return 'notifications disabled';
+    }
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    try {
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      final channels = await android?.getNotificationChannels();
+      if (channels == null) return null;
+      final id = event.isRecovery ? _recoveryChannelId : _alertChannelId;
+      for (final channel in channels) {
+        if (channel.id == id) {
+          return channel.importance == Importance.none
+              ? 'notification channel disabled'
+              : null;
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('NotificationService: channel check failed: $e');
+      return null;
+    }
+  }
+
+  /// Identifies one condition across evaluations: the cooldown keys and the
+  /// in-flight guard agree on (crop, parameter, direction).
+  String _flightKey(AlertEvent event, String? crop) =>
+      '${crop ?? ''}|${event.rule.key}|'
+      '${event.isRecovery
+          ? 'recovered'
+          : event.isLow
+          ? 'low'
+          : 'high'}';
+
+  /// Posts a batch, most severe first so the critical reading is the one
+  /// the user notices.
+  ///
+  /// Returns the events that were actually delivered, in delivery order.
+  /// Undelivered events are *not* enriched or retried here - the caller
+  /// (the monitor) keeps them pending.
+  Future<List<AlertEvent>> showAll(
+    Iterable<AlertEvent> events, {
+    String? crop,
+  }) async {
     final ordered = events.toList()
       ..sort((a, b) => b.status.weight.compareTo(a.status.weight));
+    final delivered = <AlertEvent>[];
     for (final event in ordered) {
-      await showAlert(event, crop: crop);
+      if (await showAlert(event, crop: crop)) delivered.add(event);
     }
+    return delivered;
   }
 
   /// Debug/test path: posts one alert immediately through the real record
@@ -263,8 +400,10 @@ class NotificationService {
     }
 
     final record = NotificationRecord.fromEvent(event, crop: crop);
-    debugPrint('NotificationService: test alert '
-        'id=${idFor(record.crop, event.rule.key)} "${record.title}"');
+    debugPrint(
+      'NotificationService: test alert '
+      'id=${idFor(record.crop, event.rule.key)} "${record.title}"',
+    );
     await _plugin.show(
       idFor(record.crop, event.rule.key),
       record.title,
@@ -311,10 +450,14 @@ class NotificationService {
           );
           await NotificationHistoryService.instance.add(post.record);
           _postedTimes[post.id] = clock();
+          post.delivered = true;
         } catch (e) {
           // A failed notification must never break the sensor stream.
-          debugPrint('NotificationService: show failed for '
-              'id=${post.id} "${post.title}": $e');
+          post.delivered = false;
+          debugPrint(
+            'NotificationService: show failed for '
+            'id=${post.id} "${post.title}": $e',
+          );
         }
         _lastPostedAt = clock();
         post.done.complete();
@@ -362,6 +505,7 @@ class NotificationService {
     _queue.clear();
     _lastPostedAt = null;
     _postedTimes.clear();
+    _inFlight.clear();
   }
 }
 
@@ -374,6 +518,10 @@ class _QueuedPost {
   final NotificationRecord record;
   final Completer<void> done = Completer<void>();
 
+  /// Set by the drain: true when the plugin accepted the post, false on a
+  /// failed or skipped show.
+  bool delivered = false;
+
   _QueuedPost({
     required this.id,
     required this.title,
@@ -382,4 +530,19 @@ class _QueuedPost {
     required this.payload,
     required this.record,
   });
+}
+
+/// Re-checks availability when the app comes back to the foreground, so
+/// pending alert deliveries ship as soon as the OS allows them again.
+class _EnableCheckObserver extends WidgetsBindingObserver {
+  _EnableCheckObserver(this.onResumed);
+
+  final Future<void> Function() onResumed;
+
+  @override
+  Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
+    if (state == AppLifecycleState.resumed) {
+      await onResumed();
+    }
+  }
 }

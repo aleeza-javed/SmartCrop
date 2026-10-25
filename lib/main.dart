@@ -35,6 +35,11 @@ void main() async {
   // readings (single write-back path) and mirrors the newest sample for the
   // dashboard via AlertMonitorService.instance.sensorData. Starts before
   // runApp so a reading that arrives during the splash is not missed.
+  //
+  // When notifications become available - permission granted at init, or the
+  // OS re-enables them and the app resumes - undelivered conditions ship.
+  NotificationService.instance.onNotificationsEnabled = () =>
+      AlertMonitorService.instance.deliverPending();
   unawaited(AlertMonitorService.instance.start());
 
   runApp(const SmartCropApp());

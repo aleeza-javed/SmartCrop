@@ -25,10 +25,10 @@ const String _kStateKey = 'alert_state_v1';
 const String _kRulesKey = 'alert_rules_v1';
 
 /// Persisted per `$crop|$param|$direction`: which band the condition was in
-/// when last seen, when a notification was last posted for it, and the value
-/// that accompanied it. The band and value are replicated across the two
-/// direction entries by design (they describe one condition, the cooldown is
-/// what differs per direction).
+/// when last seen, when a notification was last *delivered* for it, and the
+/// value that accompanied it. The band and value are replicated across the
+/// two direction entries by design (they describe one condition, the
+/// cooldown is what differs per direction).
 class _SideState {
   AlertStatus? band;
   DateTime? lastNotifiedAt;
@@ -37,10 +37,10 @@ class _SideState {
   bool get hasNotified => lastNotifiedAt != null;
 
   Map<String, dynamic> toJson() => {
-        'band': band?.name,
-        'notifiedAt': lastNotifiedAt?.millisecondsSinceEpoch,
-        'value': lastValue,
-      };
+    'band': band?.name,
+    'notifiedAt': lastNotifiedAt?.millisecondsSinceEpoch,
+    'value': lastValue,
+  };
 
   static _SideState fromJson(Map<dynamic, dynamic> json) {
     final state = _SideState();
@@ -119,6 +119,13 @@ class AlertMonitorService {
   /// `low`, `high`, or the separate `recovered` timer.
   final Map<String, _SideState> _sides = {};
 
+  /// Conditions whose event was created but could not be delivered yet
+  /// (notifications disabled, plugin failure, process death is borne by the
+  /// held band): an in-memory belt so they retry once notifications become
+  /// available instead of being lost. Entries are `event` + the `sideKey`
+  /// they would stamp on delivery.
+  final List<_Pending> _outbox = [];
+
   /// Current band per `$crop|$param`; drives transitions and hysteresis.
   final Map<String, AlertStatus> _bands = {};
 
@@ -159,10 +166,10 @@ class AlertMonitorService {
     String? crop,
     DateTime Function()? now,
     SharedPreferences? prefs,
-  })  : rules = rules ?? defaultAlertRules,
-        _crop = crop ?? '',
-        _now = now ?? DateTime.now,
-        _injectedPrefs = prefs {
+  }) : rules = rules ?? defaultAlertRules,
+       _crop = crop ?? '',
+       _now = now ?? DateTime.now,
+       _injectedPrefs = prefs {
     ready = _load();
   }
 
@@ -201,6 +208,10 @@ class AlertMonitorService {
   StreamSubscription<SensorData>? _subscription;
   SensorService? _sensorService;
   SensorData? _pending;
+
+  /// The newest sample seen, kept so [deliverPending] can re-run the gate
+  /// for undelivered conditions without a fresh stream emission.
+  SensorData? _lastReading;
   String? _lastEvaluatedSignature;
 
   /// Starts consuming the live sensor stream. Idempotent.
@@ -268,17 +279,24 @@ class AlertMonitorService {
   /// Runs the state machine once for the newest pending sample, or nothing
   /// when that sample is byte-identical to the last evaluated one.
   ///
-  /// The single write-back to Firebase (via [SensorService.recordReading])
-  /// happens here too: exactly one writer, driven by the one listener.
+  /// [force] bypasses only the signature skip - used by [deliverPending] to
+  /// retry undelivered conditions against the last data without a new
+  /// stream emission. The single write-back to Firebase (via
+  /// [SensorService.recordReading]) happens here too: exactly one writer,
+  /// driven by the one listener (identical samples are deduplicated by the
+  /// sensor service itself).
   @visibleForTesting
-  Future<void> evaluatePending() async {
-    final data = _pending;
-    if (data == null) return;
+  Future<List<AlertEvent>> evaluatePending({bool force = false}) async {
+    final data = _pending ?? (force ? _lastReading : null);
+    if (data == null) return const [];
     _pending = null;
 
     final signature = SensorService.signatureOf(data);
-    if (signature == _lastEvaluatedSignature) return;
+    if (!force && signature == _lastEvaluatedSignature) {
+      return const [];
+    }
     _lastEvaluatedSignature = signature;
+    _lastReading = data;
 
     try {
       final service = _sensorService;
@@ -289,7 +307,7 @@ class AlertMonitorService {
       // Recording must never break alerting.
       debugPrint('AlertMonitorService: recording reading failed: $e');
     }
-    await onReading(data);
+    return onReading(data);
   }
 
   /// Installs the active crop's rule table.
@@ -422,6 +440,9 @@ class AlertMonitorService {
           final wasAbnormal = previous != null && previous.isAbnormal;
           if (!wasAbnormal) {
             _dwell[paramKey] = 0;
+            // Settled without ever alerting (or already recovered): no
+            // stale undelivered alarm may survive this moment.
+            _dropPendingAlerts(paramKey);
             continue;
           }
 
@@ -435,14 +456,17 @@ class AlertMonitorService {
 
           final recovered = _side('$paramKey|recovered');
           if (!_cooldownExpired(recovered, now)) continue;
-          recovered.lastNotifiedAt = now;
-          events.add(AlertEvent(
-            rule: rule,
-            value: value,
-            status: AlertStatus.normal,
-            previous: previous,
-            at: now,
-          ));
+          // Delivered-stamps only: the recovered cooldown starts when the
+          // recovery notification is actually sent (see onReading).
+          events.add(
+            AlertEvent(
+              rule: rule,
+              value: value,
+              status: AlertStatus.normal,
+              previous: previous,
+              at: now,
+            ),
+          );
           continue;
         }
 
@@ -452,23 +476,33 @@ class AlertMonitorService {
 
         final direction = _sideFor(paramKey, rule, value, rawStatus);
         final side = _side('$paramKey|$direction');
-        final bypassEligible = _firstEvaluationBypass &&
+        final bypassEligible =
+            _firstEvaluationBypass &&
             previous == null &&
             effective == AlertStatus.critical;
 
+        // A condition with an undelivered event already in the outbox stays
+        // gate-open, so a later evaluation can refresh the pending event
+        // instead of needing the dwell all over again after a re-enable.
+        final pendingRetry = _outboxHas('$paramKey|$direction');
+
         final gateOpen =
-            (dwell >= alertDwellReadings || bypassEligible) &&
-                _cooldownExpired(side, now);
+            (dwell >= alertDwellReadings || bypassEligible || pendingRetry) &&
+            _cooldownExpired(side, now);
         if (!gateOpen) continue;
 
-        side.lastNotifiedAt = now;
-        events.add(AlertEvent(
-          rule: rule,
-          value: value,
-          status: effective,
-          previous: previous,
-          at: now,
-        ));
+        // No side stamp here: the cooldown clocks from *delivery* (the
+        // only moment we know the notification was actually accepted), and
+        // onReading applies it.
+        events.add(
+          AlertEvent(
+            rule: rule,
+            value: value,
+            status: effective,
+            previous: previous,
+            at: now,
+          ),
+        );
       }
 
       return events;
@@ -478,14 +512,88 @@ class AlertMonitorService {
     }
   }
 
-  /// Evaluates [data] and posts any resulting events. This is the one entry
-  /// point the UI needs: it is safe to call for every sensor emission
-  /// however often it arrives - the state machine inside discards repeats.
-  Future<void> onReading(SensorData data) async {
+  /// Evaluates [data] and posts any resulting events, plus anything still
+  /// pending in the outbox. This is the one entry point the UI needs: it is
+  /// safe to call for every sensor emission however often it arrives - the
+  /// state machine inside discards repeats, and the notifier's in-flight
+  /// guard collapses duplicate conditions.
+  ///
+  /// Returns the events that were actually delivered. Only those install
+  /// their cooldown stamp: a blocked or failed post stays pending - band
+  /// held, no stamp - and retries when notifications become available
+  /// ([deliverPending] or the next evaluation that re-fires the gate).
+  Future<List<AlertEvent>> onReading(SensorData data) async {
     await ready;
+    _lastReading = data;
     final events = evaluate(data);
-    if (events.isEmpty) return;
-    await NotificationService.instance.showAll(events, crop: _crop);
+    final batch = _eventsWithPending(events);
+    if (batch.isEmpty) return const [];
+    return _postBatch(batch);
+  }
+
+  /// Re-runs the gate for undelivered conditions with the newest data on
+  /// record, returning what got delivered. Called by the notification
+  /// service's enabled/on-resume hook - never on a timer. The forced re-run
+  /// flows through [onReading], so the outbox ships in the same batch as
+  /// any freshly gated events.
+  Future<List<AlertEvent>> deliverPending() async {
+    await ready;
+    return evaluatePending(force: true);
+  }
+
+  /// Ships [batch] through the notifier, stamps the cooldown for whatever
+  /// was actually delivered, and rebuilds the outbox with everything else.
+  Future<List<AlertEvent>> _postBatch(List<AlertEvent> batch) async {
+    final delivered = await NotificationService.instance.showAll(
+      batch,
+      crop: _crop,
+    );
+    final deliveredKeys = {for (final e in delivered) _sideKeyOf(e)};
+    final now = _now();
+    for (final sideKey in deliveredKeys) {
+      _side(sideKey).lastNotifiedAt = now;
+    }
+    _outbox
+      ..clear()
+      ..addAll([
+        for (final e in batch)
+          if (!deliveredKeys.contains(_sideKeyOf(e)))
+            _Pending(e, _sideKeyOf(e)),
+      ]);
+    if (delivered.isNotEmpty) _persistState();
+    return delivered;
+  }
+
+  /// Merges newly evaluated events with the outbox, fresh entries winning
+  /// per side key, then leaves the delivery order to [showAll].
+  List<AlertEvent> _eventsWithPending(List<AlertEvent> events) {
+    if (_outbox.isEmpty && events.isEmpty) return const [];
+    final merged = <String, AlertEvent>{
+      for (final e in _outbox) e.sideKey: e.event,
+      for (final e in events) _sideKeyOf(e): e,
+    };
+    return merged.values.toList();
+  }
+
+  /// The notifier's delivery key of [event] (crop, parameter, direction) -
+  /// the same identity the side map and the limiter share.
+  String _sideKeyOf(AlertEvent event) =>
+      '$_crop|${event.rule.key}|'
+      '${event.isRecovery
+          ? 'recovered'
+          : event.isLow
+          ? 'low'
+          : 'high'}';
+
+  bool _outboxHas(String sideKey) => _outbox.any((p) => p.sideKey == sideKey);
+
+  /// A condition that settled (back inside the band or out of scope) has no
+  /// undelivered alert to ship any more: the stale alarm would be misleading
+  /// and a fresh event has to pass the gate anew.
+  void _dropPendingAlerts(String paramKey) {
+    _outbox.removeWhere(
+      (p) => p.sideKey == '$paramKey|low' || p.sideKey == '$paramKey|high',
+    );
   }
 
   /// Completes once every queued write has landed in storage. Tests use this
@@ -515,6 +623,7 @@ class AlertMonitorService {
     _dwell.clear();
     _directions.clear();
     _sides.clear();
+    _outbox.clear();
     _lastEvaluatedSignature = null;
     // The first-eval critical bypass is armed exactly once per process
     // (evaluate disarms it in its finally). A reset hands that once back:
@@ -534,8 +643,7 @@ class AlertMonitorService {
 
   // ---- internals ----
 
-  _SideState _side(String key) =>
-      _sides.putIfAbsent(key, _SideState.new);
+  _SideState _side(String key) => _sides.putIfAbsent(key, _SideState.new);
 
   void _writeSides(String paramKey, double value, AlertStatus band) {
     _side('$paramKey|low')
@@ -558,6 +666,7 @@ class AlertMonitorService {
     _sides.remove('$paramKey|low');
     _sides.remove('$paramKey|high');
     _sides.remove('$paramKey|recovered');
+    _outbox.removeWhere((p) => p.sideKey.startsWith('$paramKey|'));
   }
 
   bool _cooldownExpired(_SideState side, DateTime now) {
@@ -571,7 +680,11 @@ class AlertMonitorService {
   /// own side; readings held inside the range only by the hysteresis rule
   /// stay on the side the condition started on.
   String _sideFor(
-      String paramKey, AlertRule rule, double value, AlertStatus rawStatus) {
+    String paramKey,
+    AlertRule rule,
+    double value,
+    AlertStatus rawStatus,
+  ) {
     final String direction;
     if (rawStatus == AlertStatus.normal) {
       // Held abnormal: keep the original side.
@@ -586,14 +699,10 @@ class AlertMonitorService {
   // ---- persistence ----
 
   String _encodeState() => jsonEncode({
-        'bands': {
-          for (final e in _bands.entries) e.key: e.value.name,
-        },
-        'directions': Map<String, String>.from(_directions),
-        'sides': {
-          for (final e in _sides.entries) e.key: e.value.toJson(),
-        },
-      });
+    'bands': {for (final e in _bands.entries) e.key: e.value.name},
+    'directions': Map<String, String>.from(_directions),
+    'sides': {for (final e in _sides.entries) e.key: e.value.toJson()},
+  });
 
   void _decodeState(String raw) {
     final root = jsonDecode(raw);
@@ -651,4 +760,14 @@ class AlertMonitorService {
     }
     _rulesWrite = prefs.setString(_kRulesKey, _encodeRules());
   }
+}
+
+/// One undelivered condition: the event as the gate produced it and the
+/// side key its delivery would stamp. In-memory only - a restart loses the
+/// belt on purpose (see the outbox docs).
+class _Pending {
+  final AlertEvent event;
+  final String sideKey;
+
+  const _Pending(this.event, this.sideKey);
 }
