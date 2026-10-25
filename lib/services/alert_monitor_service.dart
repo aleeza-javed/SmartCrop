@@ -370,9 +370,10 @@ class AlertMonitorService {
         debugPrint('AlertMonitorService: LastUpdate check failed: $e');
       }
     }
-
     if (age != null) {
-      if (age >= Duration.zero && age < _freshWindow) {
+      // Future stamps are clock skew, not stale data: clamp to 0.
+      final normalized = age < Duration.zero ? Duration.zero : age;
+      if (normalized < _freshWindow) {
         _replaySignature = null;
         _liveVerified = true;
         if (!liveness.value.isLive || liveness.value.minutesAgo != 0) {
@@ -383,13 +384,14 @@ class AlertMonitorService {
       // Stale stamp: pause the whole state machine - bands, dwell,
       // cooldowns and the outbox stay untouched so resuming later starts
       // exactly where the feed stopped.
-      final minutes = age < Duration.zero ? 0 : (age.inSeconds / 60).ceil();
       _setLiveness(
-        MonitorLivenessState(MonitorLiveness.offline, minutesAgo: minutes),
+        MonitorLivenessState(
+          MonitorLiveness.offline,
+          minutesAgo: (normalized.inSeconds / 60).ceil(),
+        ),
       );
       return false;
     }
-
     // No stamp available: trust only what this process has proven live.
     if (_liveVerified) {
       _setLiveness(const MonitorLivenessState.fresh());
