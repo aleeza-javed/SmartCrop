@@ -398,6 +398,12 @@ class NotificationService {
   /// Posts a batch, most severe first so the critical reading is the one
   /// the user notices.
   ///
+  /// When three or more alert events arrive in the same batch (a multi-
+  /// parameter outage - one dead or flapping sensor does this), the tray
+  /// gets ONE summary notification instead of a burst, while the history
+  /// still receives one row per parameter. Fewer alerts post individually
+  /// as before. Recoveries follow their history-only path first.
+  ///
   /// Returns the events that were actually delivered, in delivery order.
   /// Undelivered events are *not* enriched or retried here - the caller
   /// (the monitor) keeps them pending.
@@ -407,11 +413,89 @@ class NotificationService {
   }) async {
     final ordered = events.toList()
       ..sort((a, b) => b.status.weight.compareTo(a.status.weight));
+    final recoveries = [
+      for (final e in ordered)
+        if (e.resolvedDirection == 'recovered') e,
+    ];
+    final alerts = [
+      for (final e in ordered)
+        if (e.resolvedDirection != 'recovered') e,
+    ];
+
     final delivered = <AlertEvent>[];
-    for (final event in ordered) {
+    for (final event in recoveries) {
+      if (await showAlert(event, crop: crop)) delivered.add(event);
+    }
+    if (alerts.isEmpty) return delivered;
+
+    // A summary needs the service really able to post; otherwise fall
+    // through to the individual path, whose dropping rules the monitor
+    // understands (blocked -> pending, no stamp).
+    if (alerts.length >= 3 && _initialized && enabled) {
+      final blockedBy = await _blockedReason(alerts.first);
+      if (blockedBy == null) {
+        final summaryPosted = await _postSummary(alerts, crop: crop);
+        if (summaryPosted) {
+          // History mirrors the parameters even though the tray showed
+          // one row: the cooldown per parameter may stamp and the
+          // history keeps its one-entry-per-alarm shape.
+          for (final event in alerts) {
+            try {
+              await NotificationHistoryService.instance.add(
+                NotificationRecord.fromEvent(event, crop: crop),
+              );
+            } catch (e) {
+              debugPrint(
+                'NotificationService: summary history row failed '
+                '(${event.rule.key}): $e',
+              );
+            }
+          }
+          delivered.addAll(alerts);
+          return delivered;
+        }
+      }
+    }
+
+    for (final event in alerts) {
       if (await showAlert(event, crop: crop)) delivered.add(event);
     }
     return delivered;
+  }
+
+  /// The one tray post for a cluster of simultaneous alerts. Returns
+  /// whether the plugin accepted the post; per-parameter history rows are
+  /// written by the caller ([showAll]).
+  Future<bool> _postSummary(List<AlertEvent> alerts, {String? crop}) async {
+    final label = crop?.trim() ?? '';
+    final first = NotificationRecord.fromEvent(alerts.first, crop: crop);
+    final record = NotificationRecord(
+      id: '${first.timestamp.microsecondsSinceEpoch}-_summary',
+      // Prefix the crop so a user with several fields can tell them apart,
+      // exactly like the individual posts' titles.
+      title: label.isEmpty
+          ? 'Crop alerts: ${alerts.length} parameters need attention'
+          : '$label · Crop alerts: ${alerts.length} parameters need attention',
+      body:
+          '${[for (final e in alerts) e.rule.label].join(', ')} '
+          'are out of range.',
+      crop: first.crop,
+      parameter: '_summary',
+      parameterLabel: [for (final e in alerts) e.rule.label].join(', '),
+      direction: first.direction,
+      severity: first.severity,
+      timestamp: first.timestamp,
+    );
+    final post = _QueuedPost(
+      id: idFor(first.crop, '_summary'),
+      title: record.title,
+      body: record.body,
+      details: NotificationDetails(android: _alertDetails),
+      payload: alerts.first.rule.key,
+      record: record,
+    );
+    await _post(post);
+    return post.delivered;
   }
 
   /// Debug/test path: posts one alert immediately through the real record

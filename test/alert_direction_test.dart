@@ -4,6 +4,7 @@ import 'package:smart_crop/models/alert_rule.dart';
 import 'package:smart_crop/models/notification_record.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
+import 'package:smart_crop/services/notification_service.dart';
 
 import 'notification_harness.dart';
 
@@ -44,6 +45,42 @@ class _Clock {
   DateTime call() => _t;
   void advance(Duration d) => _t = _t.add(d);
 }
+
+final _nRule = AlertRule.fromThreshold('N', {
+  'min': 107.0,
+  'max': 131.0,
+  'buffer': 12.0,
+  'unit': 'kg/ha',
+  'label': 'Nitrogen',
+  'fertilizer': 'nitrogen-based',
+});
+
+final _kRule = AlertRule.fromThreshold('K', {
+  'min': 35.0,
+  'max': 54.0,
+  'buffer': 5.0,
+  'unit': 'kg/ha',
+  'label': 'Potassium',
+  'fertilizer': 'potassium-based',
+});
+
+AlertEvent _alert(AlertRule rule) => AlertEvent(
+  rule: rule,
+  value: rule.min - 5,
+  status: AlertStatus.warning,
+  previous: AlertStatus.normal,
+  at: DateTime(2026),
+  direction: 'low',
+);
+
+AlertEvent _recovered(AlertRule rule) => AlertEvent(
+  rule: rule,
+  value: (rule.min + rule.max) / 2,
+  status: AlertStatus.normal,
+  previous: AlertStatus.warning,
+  at: DateTime(2026),
+  direction: 'recovered',
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -205,5 +242,83 @@ void main() {
         expect(bodies.join('\n'), isNot(contains('is high')));
       },
     );
+  });
+
+  group('NotificationService.summary grouping', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await clearNotificationHarnessHistory();
+    });
+
+    test('three simultaneous alerts collapse into one summary post', () async {
+      installNotificationHarness();
+      await initNotificationHarness();
+      final delivered = await NotificationService.instance.showAll([
+        _alert(_nRule),
+        _alert(_rule()),
+        _alert(_kRule),
+      ], crop: 'wheat');
+
+      expect(
+        delivered,
+        hasLength(3),
+        reason: 'the cooldown stamps must clock for every parameter',
+      );
+      expect(shownCount, 1, reason: 'one tray post, not three');
+      expect(
+        shownCalls.single.arguments['title'] as String,
+        contains('Crop alerts: 3 parameters need attention'),
+      );
+      expect(
+        shownCalls.single.arguments['body'] as String,
+        contains('Nitrogen, Soil moisture, Potassium'),
+      );
+
+      final history = await harnessHistory();
+      expect(
+        history,
+        hasLength(4),
+        reason: 'one row per parameter plus the summary row',
+      );
+      expect(
+        {for (final r in history) r.parameter},
+        {'N', 'soil_moisture', 'K', '_summary'},
+      );
+    });
+
+    test('two alerts still post individually', () async {
+      installNotificationHarness();
+      await initNotificationHarness();
+      final delivered = await NotificationService.instance.showAll([
+        _alert(_nRule),
+        _alert(_kRule),
+      ], crop: 'wheat');
+
+      expect(delivered, hasLength(2));
+      expect(shownCount, 2);
+      final bodies = [
+        for (final c in shownCalls) c.arguments['body'] as String,
+      ];
+      expect(bodies.join('\n'), contains('is low'));
+      expect(bodies.join('\n'), isNot(contains('Crop alerts:')));
+    });
+
+    test('recoveries in a batch never post, only record', () async {
+      installNotificationHarness();
+      await initNotificationHarness();
+      final delivered = await NotificationService.instance.showAll([
+        _recovered(_nRule),
+        _recovered(_rule()),
+        _recovered(_kRule),
+      ], crop: 'wheat');
+
+      expect(delivered, hasLength(3));
+      expect(shownCount, 0, reason: 'recoveries are history-only');
+      final history = await harnessHistory();
+      expect(history, hasLength(3));
+      for (final r in history) {
+        expect(r.direction, 'recovered');
+      }
+    });
   });
 }
