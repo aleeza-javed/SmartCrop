@@ -3048,7 +3048,14 @@ void main() {
     });
 
     test('drops the time component', () async {
-      await tracking.setSowingDate('rice', DateTime(2026, 5, 1, 22, 30));
+      // A recent date, not a fixed one: an old anchor is legitimately
+      // discarded by the staleness check, which would make this test a
+      // slow-motion time bomb as the calendar overtakes any fixed date.
+      final when = DateTime.now().subtract(const Duration(days: 2));
+      await tracking.setSowingDate(
+        'rice',
+        DateTime(when.year, when.month, when.day, 22, 30),
+      );
       final read = await tracking.getSowingDate('rice');
       expect(read!.hour, 0);
       expect(read.minute, 0);

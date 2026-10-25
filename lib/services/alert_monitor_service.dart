@@ -499,6 +499,39 @@ class AlertMonitorService {
     if (rules != null) await rules;
   }
 
+  /// Debug-only: drops every alert decision - cooldown timers, held bands,
+  /// dwell counters, hysteresis directions, recovery timers, and the
+  /// last-evaluated signature - from memory **and** from the persisted
+  /// `alert_state_v1` blob, so the next reading is judged as the very first
+  /// one (the first-eval critical bypass can therefore fire again).
+  ///
+  /// Deliberately untouched: login, caches, the persisted rule table
+  /// (`alert_rules_v1`, what bands were installed for which crop) and the
+  /// notification history. Gated by `kDebugMode` at every call site; not a
+  /// repair tool, a measurement-reset tool.
+  Future<void> resetAlertState() async {
+    await ready;
+    _bands.clear();
+    _dwell.clear();
+    _directions.clear();
+    _sides.clear();
+    _lastEvaluatedSignature = null;
+    // The first-eval critical bypass is armed exactly once per process
+    // (evaluate disarms it in its finally). A reset hands that once back:
+    // the next reading really is judged as the first one again.
+    _firstEvaluationBypass = true;
+
+    final prefs = _prefs;
+    if (prefs != null) {
+      _statePending = false;
+      await prefs.remove(_kStateKey);
+    } else {
+      // Nothing to remove yet; make sure the earlier persist cannot
+      // resurrect the encoded state, and the next load stores empty.
+      _statePending = true;
+    }
+  }
+
   // ---- internals ----
 
   _SideState _side(String key) =>

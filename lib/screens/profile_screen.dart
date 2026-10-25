@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../theme/app_colors.dart';
+import '../models/alert_rule.dart';
+import '../services/alert_monitor_service.dart';
 import '../services/auth_service.dart';
+import '../services/notification_service.dart';
 import 'edit_profile_screen.dart';
 import 'my_fields_screen.dart';
 import 'connected_sensors_screen.dart';
@@ -220,6 +224,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
           const SizedBox(height: 40),
 
+          // ── Debug Section (release builds never see it) ──
+          if (kDebugMode)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: _DebugActionsCard(),
+            ),
+
           // ── Logout Button ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -314,6 +325,108 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+// ─── Debug Actions (kDebugMode only) ──────────────────────────────────────
+
+class _DebugActionsCard extends StatelessWidget {
+  const _DebugActionsCard();
+
+  /// Posts one real notification through NotificationService, with no
+  /// monitor, cooldown or limiter in between, and reports the OS-side
+  /// enabled state plus any failure.
+  Future<void> _sendTestNotification(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final enabledNow =
+          await NotificationService.instance.areNotificationsEnabled();
+      final rule = AlertRule(
+        key: 'N',
+        label: 'Nitrogen',
+        unit: 'ppm',
+        min: 107,
+        max: 131,
+        buffer: 0,
+        read: (data) => data.n,
+      );
+      await NotificationService.instance.sendTestAlert(
+        AlertEvent(
+          rule: rule,
+          value: 40,
+          status: AlertStatus.critical,
+          previous: null,
+          at: DateTime.now(),
+        ),
+        crop: 'debug',
+      );
+      messenger.showSnackBar(SnackBar(
+        content: Text(
+            'Test notification posted (real path, bypassing limiter). '
+            'areNotificationsEnabled: $enabledNow'),
+        backgroundColor: AppColors.primary,
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Test notification failed: $e'),
+        backgroundColor: AppColors.error,
+      ));
+    }
+  }
+
+  /// Clears the alert state machine's persisted decisions (cooldowns,
+  /// bands, dwell) and lets the next reading count as the first one.
+  /// Login, caches and the installed rule table are untouched.
+  Future<void> _resetAlertState(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await AlertMonitorService.instance.resetAlertState();
+      await AlertMonitorService.instance.flush();
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Alert state cleared: cooldowns, bands, dwell. '
+            'Next reading is evaluated as the first.'),
+        backgroundColor: AppColors.primary,
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Reset failed: $e'),
+        backgroundColor: AppColors.error,
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'DEBUG',
+          style: GoogleFonts.manrope(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: AppColors.onSurfaceVariant,
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _SettingCard(
+          icon: Icons.notifications_active_rounded,
+          iconColor: const Color(0xFF42A5F5),
+          title: 'Send test notification',
+          subtitle: 'Bypass limiter',
+          onTap: () => _sendTestNotification(context),
+        ),
+        const SizedBox(height: 12),
+        _SettingCard(
+          icon: Icons.restart_alt_rounded,
+          iconColor: const Color(0xFFFFB74D),
+          title: 'Reset alert state',
+          subtitle: 'Cooldowns + bands',
+          onTap: () => _resetAlertState(context),
+        ),
+      ],
     );
   }
 }

@@ -133,6 +133,7 @@ class NotificationService {
             : (NotificationResponse response) => onTap(),
       );
       _initialized = true;
+      debugPrint('NotificationService: plugin initialized');
     } catch (e) {
       debugPrint('NotificationService: init failed: $e');
       return false;
@@ -140,9 +141,37 @@ class NotificationService {
 
     if (defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS) {
-      return await requestPermission();
+      final granted = await requestPermission();
+      debugPrint('NotificationService: permission granted: $granted');
+      return granted;
     }
     return true;
+  }
+
+  /// Whether the OS currently allows notifications to be shown at all.
+  ///
+  /// Deliberately separate from [enabled] (our soft mute) and the
+  /// (crop, parameter) channels' individual switches, which we cannot read.
+  /// Returns false when the platform cannot answer, never throws.
+  Future<bool> areNotificationsEnabled() async {
+    if (kIsWeb || !_initialized) return false;
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final android = _plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+        return await android?.areNotificationsEnabled() ?? true;
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final ios = _plugin.resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin>();
+        final permissions = await ios?.checkPermissions();
+        return permissions?.isEnabled ?? true;
+      }
+      return true;
+    } catch (e) {
+      debugPrint('NotificationService: enabled-check failed: $e');
+      return false;
+    }
   }
 
   /// Asks for the platform notification permission. Returns the granted
@@ -163,6 +192,7 @@ class NotificationService {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       final granted = await android?.requestNotificationsPermission();
+      debugPrint('NotificationService: permission request result: $granted');
       return granted ?? true;
     } catch (e) {
       debugPrint('NotificationService: permission request failed: $e');
@@ -182,7 +212,14 @@ class NotificationService {
   /// [crop] prefixes the title so a user running several fields can tell the
   /// notifications apart (see `NotificationRecord.fromEvent`).
   Future<void> showAlert(AlertEvent event, {String? crop}) async {
-    if (!_initialized || !enabled) return;
+    if (!_initialized || !enabled) {
+      // Was previously silent: a muted or unfinished setup just made an
+      // event disappear. Keep that behaviour, but say why in the log.
+      debugPrint('NotificationService: drop '
+          '${event.rule.key} (${event.title}): '
+          '${!_initialized ? 'not initialized' : 'muted'}');
+      return;
+    }
 
     final record = NotificationRecord.fromEvent(event, crop: crop);
     await _post(_QueuedPost(
@@ -205,6 +242,39 @@ class NotificationService {
     for (final event in ordered) {
       await showAlert(event, crop: crop);
     }
+  }
+
+  /// Debug/test path: posts one alert immediately through the real record
+  /// builder, real plugin and real history write, but straight past the
+  /// global limiter queue and with no monitor, cooldown or dwell state
+  /// involved. Used by the profile screen's debug actions to verify the
+  /// pipeline end to end.
+  ///
+  /// Unlike [showAlert], failures are rethrown so the caller can show them
+  /// to the user, and a repeat post is not replaced quietly (no onlyAlertOnce
+  /// shortcut is bypassed - the alert channel behaves as always).
+  Future<void> sendTestAlert(AlertEvent event, {String? crop}) async {
+    if (!_initialized || !enabled) {
+      throw Exception(
+        !enabled
+            ? 'Notifications are muted (enabled == false)'
+            : 'Notifications are not initialized (init failed or not run)',
+      );
+    }
+
+    final record = NotificationRecord.fromEvent(event, crop: crop);
+    debugPrint('NotificationService: test alert '
+        'id=${idFor(record.crop, event.rule.key)} "${record.title}"');
+    await _plugin.show(
+      idFor(record.crop, event.rule.key),
+      record.title,
+      record.body,
+      NotificationDetails(
+        android: event.isRecovery ? _recoveryDetails : _alertDetails,
+      ),
+      payload: event.rule.key,
+    );
+    await NotificationHistoryService.instance.add(record);
   }
 
   // ---- limiter ----
@@ -243,7 +313,8 @@ class NotificationService {
           _postedTimes[post.id] = clock();
         } catch (e) {
           // A failed notification must never break the sensor stream.
-          debugPrint('NotificationService: show failed: $e');
+          debugPrint('NotificationService: show failed for '
+              'id=${post.id} "${post.title}": $e');
         }
         _lastPostedAt = clock();
         post.done.complete();
