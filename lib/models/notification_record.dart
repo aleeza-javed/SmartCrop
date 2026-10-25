@@ -67,8 +67,8 @@ class NotificationRecord {
 
   /// Builds a record from the event that produced a tray notification.
   ///
-  /// Direction is derived here rather than read off the event;
-  /// [AlertEvent.isLow] is public and is the same comparison.
+  /// Direction comes off the event's gate pin; [AlertEvent.resolvedDirection]
+  /// falls back to the value comparison for events built outside the monitor.
   ///
   /// Copy states the crop, the parameter, which way it went (low/high),
   /// the measured value and the acceptable range:
@@ -78,10 +78,7 @@ class NotificationRecord {
     String? crop,
   }) {
     final rule = event.rule;
-    final isRecovery = event.isRecovery;
-    final direction = isRecovery
-        ? 'recovered'
-        : (event.value < rule.min ? 'low' : 'high');
+    final direction = event.resolvedDirection;
 
     final label = _capitalize(crop?.trim() ?? '');
 
@@ -114,7 +111,7 @@ class NotificationRecord {
     final unit = rule.unit.isEmpty ? '' : ' ${rule.unit}';
     final measured = '${_trim(event.value)}$unit';
     final range = '${_trim(rule.min)}-${_trim(rule.max)}$unit';
-    final direction = event.isLow ? 'low' : 'high';
+    final direction = event.resolvedDirection;
     return '$prefix${rule.label} is $direction ($measured). '
         'Acceptable range: $range.';
   }

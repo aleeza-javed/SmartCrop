@@ -353,14 +353,13 @@ class NotificationService {
   }
 
   /// Identifies one condition across evaluations: the cooldown keys and the
-  /// in-flight guard agree on (crop, parameter, direction).
+  /// in-flight guard agree on (crop, parameter, direction). The gate's pin
+  /// wins over a value comparison - see [AlertEvent.resolvedDirection].
   String _flightKey(AlertEvent event, String? crop) =>
       '${crop ?? ''}|${event.rule.key}|'
       '${event.isRecovery
           ? 'recovered'
-          : event.isLow
-          ? 'low'
-          : 'high'}';
+          : event.resolvedDirection}';
 
   /// Posts a batch, most severe first so the critical reading is the one
   /// the user notices.

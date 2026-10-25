@@ -465,6 +465,7 @@ class AlertMonitorService {
               status: AlertStatus.normal,
               previous: previous,
               at: now,
+              direction: 'recovered',
             ),
           );
           continue;
@@ -491,6 +492,11 @@ class AlertMonitorService {
             _cooldownExpired(side, now);
         if (!gateOpen) continue;
 
+        // The cooldown is a consequence of an alarm the user actually saw.
+        // A value held inside the hysteresis margin is not such a moment:
+        // no event, no stamp - the band keeps the condition alive instead.
+        if (!rawStatus.isAbnormal) continue;
+
         // No side stamp here: the cooldown clocks from *delivery* (the
         // only moment we know the notification was actually accepted), and
         // onReading applies it.
@@ -501,6 +507,7 @@ class AlertMonitorService {
             status: effective,
             previous: previous,
             at: now,
+            direction: direction,
           ),
         );
       }
@@ -576,14 +583,14 @@ class AlertMonitorService {
   }
 
   /// The notifier's delivery key of [event] (crop, parameter, direction) -
-  /// the same identity the side map and the limiter share.
+  /// the same identity the side map and the limiter share. The gate's pin
+  /// wins over a value comparison so a held in-range reading cannot flip
+  /// the side the cooldown stamps.
   String _sideKeyOf(AlertEvent event) =>
       '$_crop|${event.rule.key}|'
       '${event.isRecovery
           ? 'recovered'
-          : event.isLow
-          ? 'low'
-          : 'high'}';
+          : event.resolvedDirection}';
 
   bool _outboxHas(String sideKey) => _outbox.any((p) => p.sideKey == sideKey);
 

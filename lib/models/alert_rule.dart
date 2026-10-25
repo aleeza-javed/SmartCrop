@@ -196,12 +196,21 @@ final List<AlertRule> defaultAlertRules = [
 ///
 /// [previous] is `null` for the first reading of a parameter, i.e. when there
 /// is no prior state to compare against.
+///
+/// [direction] pins the side the monitor's gate resolved this event through
+/// (`low`, `high`, or `recovered`). It matters for held states: a value that
+/// sits inside `[min, max]` but has not cleared the hysteresis margin is
+/// still part of a low-side condition, and both the cooldown key and the
+/// copy must say so - deriving it from the value alone would claim the
+/// opposite side. Events built without a monitor fall back to the value
+/// comparison ([isLow]).
 class AlertEvent {
   final AlertRule rule;
   final double value;
   final AlertStatus status;
   final AlertStatus? previous;
   final DateTime at;
+  final String? direction;
 
   const AlertEvent({
     required this.rule,
@@ -209,6 +218,7 @@ class AlertEvent {
     required this.status,
     required this.previous,
     required this.at,
+    this.direction,
   });
 
   /// The parameter came back inside its acceptable range.
@@ -223,6 +233,11 @@ class AlertEvent {
   /// opposed to over [AlertRule.max]). Only meaningful while the status is
   /// abnormal.
   bool get isLow => value < rule.min;
+
+  /// The authoritative wording/cooldown side of this event: the gate's
+  /// pin when present, the value comparison otherwise.
+  String get resolvedDirection =>
+      direction ?? (isRecovery ? 'recovered' : isLow ? 'low' : 'high');
 
   /// Notification title: which parameter, and which way it went wrong.
   ///
