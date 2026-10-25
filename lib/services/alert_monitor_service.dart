@@ -10,6 +10,37 @@ import 'active_crop_service.dart';
 import 'notification_service.dart';
 import 'sensor_service.dart';
 
+/// How trustworthy the current sensor snapshot is.
+enum MonitorLiveness {
+  /// Root LastUpdate stamp is fresh (< 2 min) or the feed was proven live
+  /// by a changed snapshot; alerts run normally.
+  live,
+
+  /// No LastUpdate stamp yet for this process: the snapshot may be a replay
+  /// of stored data, so evaluation waits for a distinct sample.
+  unverified,
+
+  /// LastUpdate is stale: snapshots are stored data, alerts are paused.
+  offline,
+}
+
+/// Value carried by [AlertMonitorService.liveness].
+class MonitorLivenessState {
+  final MonitorLiveness mode;
+
+  /// Rounded-up age of the LastUpdate stamp in minutes
+  /// (only meaningful for [MonitorLiveness.offline]).
+  final int minutesAgo;
+
+  const MonitorLivenessState(this.mode, {this.minutesAgo = 0});
+
+  const MonitorLivenessState.fresh()
+    : mode = MonitorLiveness.live,
+      minutesAgo = 0;
+
+  bool get isLive => mode == MonitorLiveness.live;
+}
+
 /// How long the same (crop, parameter, direction) condition stays quiet
 /// after a notification. A field sitting out of range for a week gets one
 /// alert per direction per hour, not one per sensor sample.
@@ -177,10 +208,12 @@ class AlertMonitorService {
     String? crop,
     DateTime Function()? now,
     SharedPreferences? prefs,
+    Future<Duration?> Function()? lastUpdateAge,
   }) : rules = rules ?? defaultAlertRules,
        _crop = crop ?? '',
        _now = now ?? DateTime.now,
-       _injectedPrefs = prefs {
+       _injectedPrefs = prefs,
+       _lastUpdateAgeFn = lastUpdateAge {
     ready = _load();
   }
 
@@ -215,6 +248,29 @@ class AlertMonitorService {
   /// a dashboard rebuild can no longer spawn duplicate alert paths.
   final ValueNotifier<SensorData?> sensorData = ValueNotifier(null);
 
+  /// Live / paused / unverified state of the sensor feed, shown as a small
+  /// dashboard banner (see [_freshWindow]).
+  final ValueNotifier<MonitorLivenessState> liveness = ValueNotifier(
+    const MonitorLivenessState.fresh(),
+  );
+
+  /// How old the root `/LastUpdate` stamp may be for a snapshot to still be
+  /// considered a live publish rather than a stored replay.
+  static const Duration _freshWindow = Duration(minutes: 2);
+
+  /// Injectable LastUpdate-age source (tests); production falls back to the
+  /// sensor service's own `lastUpdateAge()`.
+  final Future<Duration?> Function()? _lastUpdateAgeFn;
+
+  /// Signature of the first unverified snapshot seen without a LastUpdate
+  /// stamp (possible replay); cleared once a distinct snapshot proves the
+  /// feed is live.
+  String? _replaySignature;
+
+  /// Once true, the feed has been proven live in this process, and later
+  /// snapshots without a stamp are evaluated normally.
+  bool _liveVerified = false;
+
   Timer? _evalTimer;
   StreamSubscription<SensorData>? _subscription;
   SensorService? _sensorService;
@@ -223,6 +279,11 @@ class AlertMonitorService {
   /// The newest sample seen, kept so [deliverPending] can re-run the gate
   /// for undelivered conditions without a fresh stream emission.
   SensorData? _lastReading;
+
+  /// Whether the current [_lastReading] passed the freshness barrier
+  /// (direct [onReading] callers count as live, as before).
+  bool _lastReadingVerified = false;
+
   String? _lastEvaluatedSignature;
 
   /// Starts consuming the live sensor stream. Idempotent.
@@ -287,6 +348,77 @@ class AlertMonitorService {
     unawaited(evaluatePending());
   }
 
+  /// True when [data] may run through the state machine.
+  ///
+  /// Freshness source is the root `/LastUpdate` stamp (epoch-ms written by
+  /// the ESP32 after each publish): a snapshot whose stamp is older than
+  /// [_freshWindow] is presumed a stale stored value, never evaluated, and
+  /// pushes [liveness] to [MonitorLiveness.offline] for the dashboard
+  /// banner. A missing stamp (older firmware) falls back to replay
+  /// detection: the first snapshot after this process subscribed - and
+  /// repeats of it - are skipped as possibly-stored values until some
+  /// snapshot differs, which proves the feed is live.
+  Future<bool> _freshnessBarrier(SensorData data, String signature) async {
+    Duration? age;
+    final provider = _lastUpdateAgeFn ?? _sensorService?.lastUpdateAge;
+    if (provider != null) {
+      try {
+        age = await provider();
+      } catch (e) {
+        // Cloud trouble must not pause or fake-age the feed; fall back to
+        // replay detection below.
+        debugPrint('AlertMonitorService: LastUpdate check failed: $e');
+      }
+    }
+
+    if (age != null) {
+      if (age >= Duration.zero && age < _freshWindow) {
+        _replaySignature = null;
+        _liveVerified = true;
+        if (!liveness.value.isLive || liveness.value.minutesAgo != 0) {
+          liveness.value = const MonitorLivenessState.fresh();
+        }
+        return true;
+      }
+      // Stale stamp: pause the whole state machine - bands, dwell,
+      // cooldowns and the outbox stay untouched so resuming later starts
+      // exactly where the feed stopped.
+      final minutes = age < Duration.zero ? 0 : (age.inSeconds / 60).ceil();
+      _setLiveness(
+        MonitorLivenessState(MonitorLiveness.offline, minutesAgo: minutes),
+      );
+      return false;
+    }
+
+    // No stamp available: trust only what this process has proven live.
+    if (_liveVerified) {
+      _setLiveness(const MonitorLivenessState.fresh());
+      return true;
+    }
+    if (_replaySignature == null) {
+      _replaySignature = signature;
+      _setLiveness(const MonitorLivenessState(MonitorLiveness.unverified));
+      return false;
+    }
+    if (signature == _replaySignature) {
+      // Same stored values republished (or a repeated manual run before
+      // anything changes): still unverified.
+      return false;
+    }
+    _replaySignature = null;
+    _liveVerified = true;
+    _setLiveness(const MonitorLivenessState.fresh());
+    return true;
+  }
+
+  void _setLiveness(MonitorLivenessState state) {
+    if (liveness.value.mode == state.mode &&
+        liveness.value.minutesAgo == state.minutesAgo) {
+      return;
+    }
+    liveness.value = state;
+  }
+
   /// Runs the state machine once for the newest pending sample, or nothing
   /// when that sample is byte-identical to the last evaluated one.
   ///
@@ -298,16 +430,30 @@ class AlertMonitorService {
   /// sensor service itself).
   @visibleForTesting
   Future<List<AlertEvent>> evaluatePending({bool force = false}) async {
-    final data = _pending ?? (force ? _lastReading : null);
+    final pendingReading = _pending;
+    final data = pendingReading ?? (force ? _lastReading : null);
     if (data == null) return const [];
+    final fromStream = identical(data, pendingReading);
     _pending = null;
 
     final signature = SensorService.signatureOf(data);
     if (!force && signature == _lastEvaluatedSignature) {
       return const [];
     }
+
+    if (fromStream) {
+      final allowed = await _freshnessBarrier(data, signature);
+      if (!allowed) return const [];
+    } else if (!_lastReadingVerified) {
+      // A forced retry (deliverPending) re-evaluates the stored newest
+      // sample (the same object - _pending is null on this path); if that
+      // sample never passed the barrier, the retry stays paused with it.
+      return const [];
+    }
+
     _lastEvaluatedSignature = signature;
     _lastReading = data;
+    _lastReadingVerified = true;
 
     try {
       final service = _sensorService;
@@ -581,6 +727,7 @@ class AlertMonitorService {
   Future<List<AlertEvent>> onReading(SensorData data) async {
     await ready;
     _lastReading = data;
+    _lastReadingVerified = true;
     final events = evaluate(data);
     final batch = _eventsWithPending(events);
     if (batch.isEmpty) return const [];

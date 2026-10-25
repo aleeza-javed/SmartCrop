@@ -118,8 +118,14 @@ Future<List<dynamic>> stored() async =>
         )
         as List<dynamic>;
 
-Future<AlertMonitorService> wheatMonitor() async =>
-    AlertMonitorService(rules: wheatRules(), crop: 'wheat');
+Future<AlertMonitorService> wheatMonitor() async => AlertMonitorService(
+  rules: wheatRules(),
+  crop: 'wheat',
+  // The freshness gate runs on the stream path; production carries a
+  // fresh ESP32 LastUpdate stamp, so the pipeline tests inject one too
+  // (the replay test in alert_freshness_test covers the no-stamp case).
+  lastUpdateAge: () async => Duration.zero,
+);
 
 /// Injectable clock advancing on demand, mirroring what actually ran.
 class FakeClock {
