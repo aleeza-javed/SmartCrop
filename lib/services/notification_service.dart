@@ -105,6 +105,10 @@ class NotificationService {
   final Map<int, DateTime> _postedTimes = {};
 
   static const String _alertChannelId = 'smartcrop_alerts';
+
+  /// Registered at init and still nothing posts to it - recoveries are
+  /// in-app-history-only - but users who relied on tray copies keep a
+  /// stable, re-enablable channel instead of a vanishing one.
   static const String _recoveryChannelId = 'smartcrop_recovery';
 
   static const AndroidNotificationDetails
@@ -121,15 +125,14 @@ class NotificationService {
     onlyAlertOnce: true,
   );
 
-  static const AndroidNotificationDetails _recoveryDetails =
-      AndroidNotificationDetails(
+  /// Only used to (re)register the recovery channel at init; no recovery
+  /// is ever posted as a tray notification any more.
+  static const AndroidNotificationChannel _recoveryChannel =
+      AndroidNotificationChannel(
         _recoveryChannelId,
         'Resolved alerts',
-        channelDescription: 'Readings that returned to their safe range.',
+        description: 'Readings that returned to their safe range.',
         importance: Importance.defaultImportance,
-        priority: Priority.defaultPriority,
-        playSound: false,
-        enableVibration: false,
       );
 
   /// Initialises the plugin and, on Android 13+ / iOS, asks for the runtime
@@ -163,6 +166,21 @@ class NotificationService {
       );
       _initialized = true;
       debugPrint('NotificationService: plugin initialized');
+
+      // Register the recovery channel explicitly: it is no longer the
+      // destination of any post, but keeping it alive preserves the
+      // user's channel-level choice across app updates.
+      if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
+        try {
+          await _plugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >()
+              ?.createNotificationChannel(_recoveryChannel);
+        } catch (e) {
+          debugPrint('NotificationService: recovery channel setup: $e');
+        }
+      }
     } catch (e) {
       debugPrint('NotificationService: init failed: $e');
       return false;
@@ -303,14 +321,31 @@ class NotificationService {
     }
 
     try {
+      // Recoveries are decision-support, not interruptions: they land in
+      // the in-app history only, with no system tray post, no OS/channel
+      // gating and no limiter involvement. A delivery (i.e. the history
+      // write succeeded) still starts the monitor's recovered cooldown.
+      if (event.resolvedDirection == 'recovered') {
+        try {
+          await NotificationHistoryService.instance.add(
+            NotificationRecord.fromEvent(event, crop: crop),
+          );
+          return true;
+        } catch (e) {
+          debugPrint(
+            'NotificationService: recovery history write failed '
+            '(${event.rule.key}): $e',
+          );
+          return false;
+        }
+      }
+
       final record = NotificationRecord.fromEvent(event, crop: crop);
       final post = _QueuedPost(
         id: idFor(record.crop, event.rule.key),
         title: record.title,
         body: record.body,
-        details: NotificationDetails(
-          android: event.isRecovery ? _recoveryDetails : _alertDetails,
-        ),
+        details: NotificationDetails(android: _alertDetails),
         payload: event.rule.key,
         record: record,
       );
@@ -335,11 +370,12 @@ class NotificationService {
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
           >();
+      // Recoveries never reach here (history-only path above); check the
+      // alert channel only.
       final channels = await android?.getNotificationChannels();
       if (channels == null) return null;
-      final id = event.isRecovery ? _recoveryChannelId : _alertChannelId;
       for (final channel in channels) {
-        if (channel.id == id) {
+        if (channel.id == _alertChannelId) {
           return channel.importance == Importance.none
               ? 'notification channel disabled'
               : null;
@@ -357,9 +393,7 @@ class NotificationService {
   /// wins over a value comparison - see [AlertEvent.resolvedDirection].
   String _flightKey(AlertEvent event, String? crop) =>
       '${crop ?? ''}|${event.rule.key}|'
-      '${event.isRecovery
-          ? 'recovered'
-          : event.resolvedDirection}';
+      '${event.isRecovery ? 'recovered' : event.resolvedDirection}';
 
   /// Posts a batch, most severe first so the critical reading is the one
   /// the user notices.
@@ -407,9 +441,7 @@ class NotificationService {
       idFor(record.crop, event.rule.key),
       record.title,
       record.body,
-      NotificationDetails(
-        android: event.isRecovery ? _recoveryDetails : _alertDetails,
-      ),
+      NotificationDetails(android: _alertDetails),
       payload: event.rule.key,
     );
     await NotificationHistoryService.instance.add(record);

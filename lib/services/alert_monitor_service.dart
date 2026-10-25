@@ -19,6 +19,12 @@ const Duration alertCooldown = Duration(minutes: 60);
 /// single glitched sample (or one noisy spike) stays silent.
 const int alertDwellReadings = 3;
 
+/// Consecutive settled readings required to confirm a recovery before its
+/// notification is posted. One settled reading inside the margin proves
+/// nothing - sub-hysteresis bounces recovered instantly in the audit (S4):
+/// nearly half of them produce 2+ contradictory alarms per hour.
+const int recoveryRunsReadings = 3;
+
 /// SharedPreferences keys. Versions live in the key names so a future
 /// encoding change can drop (rather than misread) old state.
 const String _kStateKey = 'alert_state_v1';
@@ -139,6 +145,11 @@ class AlertMonitorService {
   /// Consecutive abnormal readings per `$crop|$param`. In-memory only: a
   /// process restart with a persisted abnormal band resumes as dwell-satisfied.
   final Map<String, int> _dwell = {};
+
+  /// Consecutive settled readings per `$crop|$param` towards a confirmed
+  /// recovery ([recoveryRunsReadings]); reset by any out-of-range or
+  /// unsettled reading, and irrelevant when no alert has been sent.
+  final Map<String, int> _recoveryRuns = {};
 
   /// `"$crop|$param"` -> `"min,max,buffer"`, persisted so [setRules] can tell
   /// a genuine rule change from a re-install of the same rules.
@@ -301,7 +312,10 @@ class AlertMonitorService {
     try {
       final service = _sensorService;
       if (service != null) {
-        await service.recordReading(data, crop: _crop.isEmpty ? 'unknown' : _crop);
+        await service.recordReading(
+          data,
+          crop: _crop.isEmpty ? 'unknown' : _crop,
+        );
       }
     } catch (e) {
       // Recording must never break alerting.
@@ -421,11 +435,16 @@ class AlertMonitorService {
               value >= rule.min + hysteresis && value <= rule.max - hysteresis;
           if (rawStatus == AlertStatus.normal && settled) {
             abnormalNow = false;
-            effective = AlertStatus.normal;
+            // The band does NOT drop to normal yet: it stays on the
+            // alerted side until a settled stretch confirms the recovery
+            // (see recoveryRunsReadings). A settled reading in between
+            // bounces must not reset the condition on its own.
+            effective = previous;
           } else {
             abnormalNow = true;
-            // rawStatus == normal here means "inside the range but inside the
-            // hysteresis margin": hold the band that is already alerted.
+            // rawStatus == normal here means "inside the range but inside
+            // the hysteresis margin": hold the band that is already
+            // alerted.
             effective = rawStatus.isAbnormal ? rawStatus : previous;
           }
         } else {
@@ -440,19 +459,44 @@ class AlertMonitorService {
           final wasAbnormal = previous != null && previous.isAbnormal;
           if (!wasAbnormal) {
             _dwell[paramKey] = 0;
+            _recoveryRuns[paramKey] = 0;
             // Settled without ever alerting (or already recovered): no
             // stale undelivered alarm may survive this moment.
             _dropPendingAlerts(paramKey);
             continue;
           }
 
-          // Recovery is only worth a notification if one was ever sent and
-          // the (separate) recovered cooldown allows it. Silent otherwise.
+          // The alert of this condition was delivered at some point
+          // (`alerted`); what is owed now is either a confirmed recovery
+          // or nothing at all. One settled reading proves nothing - audit
+          // S4 showed bounce recoveries immediately re-alerting when the
+          // band snapped back. [recoveryRunsReadings] settled readings in
+          // a row confirm it; any out-of-range or unsettled reading in
+          // between resets the count (in the abnormal branch below).
           final low = _side('$paramKey|low');
           final high = _side('$paramKey|high');
           final alerted = low.hasNotified || high.hasNotified;
           _dwell[paramKey] = 0;
-          if (!alerted) continue;
+          if (!alerted) {
+            _recoveryRuns[paramKey] = 0;
+            // No alert ever went out: back to a plain normal state
+            // without any recovery sequel.
+            _bands[paramKey] = AlertStatus.normal;
+            _dropPendingAlerts(paramKey);
+            continue;
+          }
+
+          final runs = (_recoveryRuns[paramKey] ?? 0) + 1;
+          _recoveryRuns[paramKey] = runs;
+          if (runs < recoveryRunsReadings) {
+            continue; // band stays abnormal until the stretch completes
+          }
+
+          // Confirmed: the band may come to normal now, no matter whether
+          // a recovery copy will be suppressed by the recovered cooldown.
+          _recoveryRuns[paramKey] = 0;
+          _bands[paramKey] = AlertStatus.normal;
+          _dropPendingAlerts(paramKey);
 
           final recovered = _side('$paramKey|recovered');
           if (!_cooldownExpired(recovered, now)) continue;
@@ -471,12 +515,13 @@ class AlertMonitorService {
           continue;
         }
 
-        // Abnormal: one more consecutive reading on the dwell counter.
+        // Abnormal: one more consecutive reading on the dwell counter, and
+        // any recovery progress collapses - the condition is not over.
         final dwell = (_dwell[paramKey] ?? 0) + 1;
         _dwell[paramKey] = dwell;
+        _recoveryRuns[paramKey] = 0;
 
         final direction = _sideFor(paramKey, rule, value, rawStatus);
-        final side = _side('$paramKey|$direction');
         final bypassEligible =
             _firstEvaluationBypass &&
             previous == null &&
@@ -487,9 +532,13 @@ class AlertMonitorService {
         // instead of needing the dwell all over again after a re-enable.
         final pendingRetry = _outboxHas('$paramKey|$direction');
 
+        // Low and high share ONE alarm cooldown per (crop, parameter): a
+        // delivery stamps both sides, and the gate asks the newer of the
+        // two. Flipping from "too low" to "too high" minutes later must not
+        // appear as two alarms about the same instability (audit S3/S5).
         final gateOpen =
             (dwell >= alertDwellReadings || bypassEligible || pendingRetry) &&
-            _cooldownExpired(side, now);
+            _alertCooldownOpen(paramKey, now);
         if (!gateOpen) continue;
 
         // The cooldown is a consequence of an alarm the user actually saw.
@@ -548,7 +597,7 @@ class AlertMonitorService {
     return evaluatePending(force: true);
   }
 
-  /// Ships [batch] through the notifier, stamps the cooldown for whatever
+  /// Ships [batch] through the notifier, stamps the cooldowns for whatever
   /// was actually delivered, and rebuilds the outbox with everything else.
   Future<List<AlertEvent>> _postBatch(List<AlertEvent> batch) async {
     final delivered = await NotificationService.instance.showAll(
@@ -557,8 +606,18 @@ class AlertMonitorService {
     );
     final deliveredKeys = {for (final e in delivered) _sideKeyOf(e)};
     final now = _now();
-    for (final sideKey in deliveredKeys) {
-      _side(sideKey).lastNotifiedAt = now;
+    for (final e in delivered) {
+      final paramKey = '$_crop|${e.rule.key}';
+      if (e.resolvedDirection == 'recovered') {
+        // Recoveries keep their own (still separate) cooldown slot.
+        _side('$paramKey|recovered').lastNotifiedAt = now;
+      } else {
+        // One shared alarm cooldown per (crop, parameter): stamp both
+        // directions so a side flip minutes later cannot double-notify,
+        // and the gate reads the newer stamp either way.
+        _side('$paramKey|low').lastNotifiedAt = now;
+        _side('$paramKey|high').lastNotifiedAt = now;
+      }
     }
     _outbox
       ..clear()
@@ -588,9 +647,7 @@ class AlertMonitorService {
   /// the side the cooldown stamps.
   String _sideKeyOf(AlertEvent event) =>
       '$_crop|${event.rule.key}|'
-      '${event.isRecovery
-          ? 'recovered'
-          : event.resolvedDirection}';
+      '${event.isRecovery ? 'recovered' : event.resolvedDirection}';
 
   bool _outboxHas(String sideKey) => _outbox.any((p) => p.sideKey == sideKey);
 
@@ -628,6 +685,7 @@ class AlertMonitorService {
     await ready;
     _bands.clear();
     _dwell.clear();
+    _recoveryRuns.clear();
     _directions.clear();
     _sides.clear();
     _outbox.clear();
@@ -680,6 +738,24 @@ class AlertMonitorService {
     final last = side.lastNotifiedAt;
     if (last == null) return true;
     return now.isAfter(last.add(alertCooldown));
+  }
+
+  /// Whether the shared alarm cooldown is over for `$crop|$param`. The two
+  /// directions are stamped together on delivery, so the newer of the two
+  /// stamps is the one the user last saw an alarm through.
+  bool _alertCooldownOpen(String paramKey, DateTime now) {
+    final low = _side('$paramKey|low').lastNotifiedAt;
+    final high = _side('$paramKey|high').lastNotifiedAt;
+    final DateTime? newest;
+    if (low == null) {
+      newest = high;
+    } else if (high == null) {
+      newest = low;
+    } else {
+      newest = low.isAfter(high) ? low : high;
+    }
+    if (newest == null) return true;
+    return now.isAfter(newest.add(alertCooldown));
   }
 
   /// Which notification direction [value] belongs to for a rule already in
