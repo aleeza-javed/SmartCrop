@@ -4,6 +4,7 @@
 // events - and the mode can flip at runtime without a restart. The
 // persisted setting itself is covered by the service test at the bottom.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_crop/models/alert_rule.dart';
 import 'package:smart_crop/models/sensor_data.dart';
 import 'package:smart_crop/services/alert_monitor_service.dart';
+import 'package:smart_crop/services/notification_history_service.dart';
 import 'package:smart_crop/services/saved_readings_service.dart';
 
 import 'notification_harness.dart';
@@ -126,6 +128,47 @@ void main() {
         monitor.liveness.value.minutesAgo,
         30,
         reason: 'the chip gets its age from the stamp',
+      );
+    });
+
+    test('(b2) saved alert carries the "Saved data ·" title and a '
+        'saved=true history row', () async {
+      await boot(const Duration(minutes: 30));
+      savedMode.value = true;
+      await pumpEventQueue();
+
+      await emits(_reading());
+      await emits(_reading(soilMoisture: 35));
+      await emits(_reading(soilMoisture: 36));
+      await emits(_reading(soilMoisture: 37));
+      expect(shownCount, 1);
+
+      final posts = shownCalls
+          .where((c) => c.method == 'show')
+          .map((c) => c.arguments['title'] as String?)
+          .whereType<String>()
+          .toList(growable: false);
+      expect(posts, hasLength(1));
+      expect(
+        posts.single,
+        startsWith('Saved data · '),
+        reason: 'tray title marks stored-data alerts',
+      );
+      expect(posts.single, contains('Soil moisture'));
+
+      final rows =
+          jsonDecode(
+                (await SharedPreferences.getInstance()).getString(
+                      NotificationHistoryService.storageKey,
+                    ) ??
+                    '[]',
+              )
+              as List<dynamic>;
+      expect(rows, hasLength(1));
+      expect(
+        rows.single['saved'],
+        isTrue,
+        reason: 'the marker survives restarts via the history store',
       );
     });
 

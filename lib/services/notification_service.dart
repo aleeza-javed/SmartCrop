@@ -472,10 +472,13 @@ class NotificationService {
     final record = NotificationRecord(
       id: '${first.timestamp.microsecondsSinceEpoch}-_summary',
       // Prefix the crop so a user with several fields can tell them apart,
-      // exactly like the individual posts' titles.
+      // exactly like the individual posts' titles; a saved-data batch also
+      // gets the saved marker in title and row.
       title: label.isEmpty
-          ? 'Crop alerts: ${alerts.length} parameters need attention'
-          : '$label · Crop alerts: ${alerts.length} parameters need attention',
+          ? '${first.saved ? 'Saved data · ' : ''}Crop alerts: '
+                '${alerts.length} parameters need attention'
+          : '${first.saved ? 'Saved data · ' : ''}'
+                '$label · Crop alerts: ${alerts.length} parameters need attention',
       body:
           '${[for (final e in alerts) e.rule.label].join(', ')} '
           'are out of range.',
@@ -485,6 +488,7 @@ class NotificationService {
       direction: first.direction,
       severity: first.severity,
       timestamp: first.timestamp,
+      saved: first.saved,
     );
     final post = _QueuedPost(
       id: idFor(first.crop, '_summary'),

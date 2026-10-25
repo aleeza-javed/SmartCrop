@@ -39,6 +39,10 @@ class NotificationRecord {
   final DateTime timestamp;
   final bool isRead;
 
+  /// True when this alert was raised from stored data under the
+  /// saved-readings mode; the history row shows a "Saved" marker for it.
+  final bool saved;
+
   /// Monotonic counter assigned by the history service on write.
   ///
   /// Timestamps can tie (two alerts in the same millisecond, or a clock
@@ -63,6 +67,7 @@ class NotificationRecord {
     this.idealMax,
     this.isRead = false,
     this.sequence = 0,
+    this.saved = false,
   });
 
   /// Builds a record from the event that produced a tray notification.
@@ -73,19 +78,20 @@ class NotificationRecord {
   /// Copy states the crop, the parameter, which way it went (low/high),
   /// the measured value and the acceptable range:
   /// `Wheat: Nitrogen is low (90 kg/ha). Acceptable range: 107-131 kg/ha.`
-  factory NotificationRecord.fromEvent(
-    AlertEvent event, {
-    String? crop,
-  }) {
+  factory NotificationRecord.fromEvent(AlertEvent event, {String? crop}) {
     final rule = event.rule;
     final direction = event.resolvedDirection;
 
     final label = _capitalize(crop?.trim() ?? '');
+    // Saved-readings mode: the alert came from stored data, so say so in
+    // the tray title, the body and the history row alike.
+    final prefix = event.saved ? 'Saved data · ' : '';
+    final baseTitle = label.isEmpty ? event.title : '$label · ${event.title}';
 
     return NotificationRecord(
       id: '${event.at.microsecondsSinceEpoch}-${rule.key}',
       // Prefix the crop so a user with several fields can tell them apart.
-      title: label.isEmpty ? event.title : '$label · ${event.title}',
+      title: '$prefix$baseTitle',
       body: _bodyFor(event, label),
       crop: label,
       parameter: rule.key,
@@ -97,6 +103,7 @@ class NotificationRecord {
       idealMin: rule.min,
       idealMax: rule.max,
       timestamp: event.at,
+      saved: event.saved,
     );
   }
 
@@ -128,7 +135,7 @@ class NotificationRecord {
     return '$value (ideal ${_trim(idealMin!)}-${_trim(idealMax!)})';
   }
 
-  NotificationRecord copyWith({bool? isRead, int? sequence}) =>
+  NotificationRecord copyWith({bool? isRead, int? sequence, bool? saved}) =>
       NotificationRecord(
         id: id,
         title: title,
@@ -145,25 +152,27 @@ class NotificationRecord {
         timestamp: timestamp,
         isRead: isRead ?? this.isRead,
         sequence: sequence ?? this.sequence,
+        saved: saved ?? this.saved,
       );
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'body': body,
-        'crop': crop,
-        'parameter': parameter,
-        'parameterLabel': parameterLabel,
-        'direction': direction,
-        'severity': severity,
-        'measured': measured,
-        'unit': unit,
-        'idealMin': idealMin,
-        'idealMax': idealMax,
-        'timestamp': timestamp.toUtc().toIso8601String(),
-        'isRead': isRead,
-        'sequence': sequence,
-      };
+    'id': id,
+    'title': title,
+    'body': body,
+    'crop': crop,
+    'parameter': parameter,
+    'parameterLabel': parameterLabel,
+    'direction': direction,
+    'severity': severity,
+    'measured': measured,
+    'unit': unit,
+    'idealMin': idealMin,
+    'idealMax': idealMax,
+    'timestamp': timestamp.toUtc().toIso8601String(),
+    'isRead': isRead,
+    'sequence': sequence,
+    'saved': saved,
+  };
 
   /// Tolerant of missing and malformed fields: a single bad field yields
   /// sensible defaults rather than throwing and losing the whole entry.
@@ -181,10 +190,14 @@ class NotificationRecord {
       unit: json['unit'] == null ? null : '${json['unit']}',
       idealMin: _toDouble(json['idealMin']),
       idealMax: _toDouble(json['idealMax']),
-      timestamp: DateTime.tryParse('${json['timestamp'] ?? ''}')?.toLocal() ??
+      timestamp:
+          DateTime.tryParse('${json['timestamp'] ?? ''}')?.toLocal() ??
           DateTime.fromMillisecondsSinceEpoch(0),
       isRead: json['isRead'] == true,
       sequence: (json['sequence'] as num?)?.toInt() ?? 0,
+      // Rows written before saved-readings shipped lack the key and
+      // default to false.
+      saved: json['saved'] == true,
     );
   }
 

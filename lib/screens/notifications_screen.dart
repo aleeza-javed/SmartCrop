@@ -66,24 +66,24 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _records.isEmpty
-                    ? const _EmptyState()
-                    : ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-                        children: [
-                          for (final entry in groups.entries) ...[
-                            _DayHeader(label: entry.key),
-                            const SizedBox(height: 10),
-                            for (final record in entry.value)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: _NotificationCard(
-                                  record: record,
-                                  onDelete: () => _delete(record),
-                                ),
-                              ),
-                          ],
-                        ],
-                      ),
+                ? const _EmptyState()
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                    children: [
+                      for (final entry in groups.entries) ...[
+                        _DayHeader(label: entry.key),
+                        const SizedBox(height: 10),
+                        for (final record in entry.value)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _NotificationCard(
+                              record: record,
+                              onDelete: () => _delete(record),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
           ),
         ],
       ),
@@ -93,7 +93,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Future<void> _delete(NotificationRecord record) async {
     await _history.delete(record.id);
     if (!mounted) return;
-    setState(() => _records = _records.where((r) => r.id != record.id).toList());
+    setState(
+      () => _records = _records.where((r) => r.id != record.id).toList(),
+    );
   }
 
   Future<void> _confirmClearAll() async {
@@ -167,16 +169,26 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       final label = diff == 0
           ? 'Today'
           : diff == 1
-              ? 'Yesterday'
-              : '${d.day} ${_months[d.month - 1]} ${d.year}';
+          ? 'Yesterday'
+          : '${d.day} ${_months[d.month - 1]} ${d.year}';
       groups.putIfAbsent(label, () => []).add(r);
     }
     return groups;
   }
 
   static const _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
 }
 
@@ -202,8 +214,11 @@ class _Header extends StatelessWidget {
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_ios_new_rounded,
-                size: 20, color: AppColors.onBackground),
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 20,
+              color: AppColors.onBackground,
+            ),
           ),
           Expanded(
             child: Column(
@@ -288,22 +303,22 @@ class _NotificationCard extends StatelessWidget {
   static const _recoveredFg = Color(0xFF2E7D32);
 
   Color get _bg => switch (record.severity) {
-        'critical' => _criticalBg,
-        'normal' => _recoveredBg,
-        _ => _warningBg,
-      };
+    'critical' => _criticalBg,
+    'normal' => _recoveredBg,
+    _ => _warningBg,
+  };
 
   Color get _fg => switch (record.severity) {
-        'critical' => _criticalFg,
-        'normal' => _recoveredFg,
-        _ => _warningFg,
-      };
+    'critical' => _criticalFg,
+    'normal' => _recoveredFg,
+    _ => _warningFg,
+  };
 
   IconData get _icon => switch (record.severity) {
-        'critical' => Icons.error_outline_rounded,
-        'normal' => Icons.check_circle_outline_rounded,
-        _ => Icons.warning_amber_rounded,
-      };
+    'critical' => Icons.error_outline_rounded,
+    'normal' => Icons.check_circle_outline_rounded,
+    _ => Icons.warning_amber_rounded,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -319,8 +334,11 @@ class _NotificationCard extends StatelessWidget {
           color: AppColors.error,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.delete_outline_rounded,
-            color: Colors.white, size: 22),
+        child: const Icon(
+          Icons.delete_outline_rounded,
+          color: Colors.white,
+          size: 22,
+        ),
       ),
       onDismissed: (_) => onDelete(),
       child: Container(
@@ -329,7 +347,9 @@ class _NotificationCard extends StatelessWidget {
           color: record.isRead ? Colors.white : _bg,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: record.isRead ? AppColors.outlineVariant : _fg.withValues(alpha: 0.25),
+            color: record.isRead
+                ? AppColors.outlineVariant
+                : _fg.withValues(alpha: 0.25),
             width: 1,
           ),
         ),
@@ -357,8 +377,9 @@ class _NotificationCard extends StatelessWidget {
                           record.title,
                           style: GoogleFonts.plusJakartaSans(
                             fontSize: 14,
-                            fontWeight:
-                                record.isRead ? FontWeight.w600 : FontWeight.w700,
+                            fontWeight: record.isRead
+                                ? FontWeight.w600
+                                : FontWeight.w700,
                             color: AppColors.onBackground,
                           ),
                         ),
@@ -385,11 +406,13 @@ class _NotificationCard extends StatelessWidget {
                       height: 1.4,
                     ),
                   ),
-                  if (range != null) ...[
+                  if (record.saved) ...[
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
                       decoration: BoxDecoration(
                         color: AppColors.surfaceContainerLow,
                         borderRadius: BorderRadius.circular(999),
@@ -397,8 +420,43 @@ class _NotificationCard extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.straighten_rounded,
-                              size: 10, color: AppColors.onSurfaceVariant),
+                          const Icon(
+                            Icons.save_outlined,
+                            size: 10,
+                            color: AppColors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Saved data',
+                            style: GoogleFonts.manrope(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (range != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.straighten_rounded,
+                            size: 10,
+                            color: AppColors.onSurfaceVariant,
+                          ),
                           const SizedBox(width: 4),
                           Text(
                             range,
@@ -417,8 +475,7 @@ class _NotificationCard extends StatelessWidget {
                     _relativeTime(record.timestamp),
                     style: GoogleFonts.manrope(
                       fontSize: 10,
-                      color: AppColors.onSurfaceVariant
-                          .withValues(alpha: 0.7),
+                      color: AppColors.onSurfaceVariant.withValues(alpha: 0.7),
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -462,8 +519,11 @@ class _EmptyState extends StatelessWidget {
                 color: AppColors.primary.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.notifications_none_rounded,
-                  color: AppColors.primary, size: 34),
+              child: const Icon(
+                Icons.notifications_none_rounded,
+                color: AppColors.primary,
+                size: 34,
+              ),
             ),
             const SizedBox(height: 18),
             Text(
