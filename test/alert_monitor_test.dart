@@ -662,6 +662,64 @@ void main() {
       expect(fired, hasLength(1), reason: 'moisture dwell survived');
       expect(fired.single.rule.key, 'soil_moisture');
     });
+
+    test(
+      'a rule table swap does not re-arm a recently alerted condition',
+      () async {
+        final clock = Clock();
+        final monitor = await boot(
+          rules: wheatRules(),
+          crop: 'wheat',
+          now: () => clock(),
+        );
+        await monitor.onReading(wheatReading()); // baseline
+        await monitor.onReading(wheatReading(n: 90)); // dwell 1
+        await monitor.onReading(wheatReading(n: 90)); // dwell 2
+        expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1));
+
+        // Audit S6 scenario: the threshold table takes turns between the
+        // backend and the generic fallback every few minutes. Every flip is
+        // a signature change that re-arms band, dwell and hysteresis - but
+        // the cooldown stamp is an acknowledgement of a delivery, not a
+        // property of the table, and must survive.
+        final altN = [
+          ...wheatRules().where((r) => r.key != 'N'),
+          AlertRule(
+            key: 'N',
+            label: 'Nitrogen',
+            unit: 'kg/ha',
+            min: 95,
+            max: 131,
+            buffer: 12,
+            read: readN,
+          ),
+        ];
+        for (var i = 0; i < 10; i++) {
+          clock.advance(const Duration(minutes: 3));
+          await monitor.setRules(i.isEven ? altN : wheatRules(), crop: 'wheat');
+          expect(
+            await monitor.onReading(wheatReading(n: 90)),
+            isEmpty,
+            reason: 'table swap ${i + 1} of 10: still inside the window',
+          );
+        }
+
+        // Past the window and once a fresh dwell fills, the re-alerting
+        // resumes, exactly once.
+        clock.advance(const Duration(minutes: 31));
+        expect(
+          await monitor.onReading(wheatReading(n: 90)),
+          isEmpty,
+          reason: 'dwell 2 of 3 since the last swap',
+        );
+        expect(await monitor.onReading(wheatReading(n: 90)), hasLength(1));
+        expect(
+          await monitor.onReading(wheatReading(n: 91)),
+          isEmpty,
+          reason: 'the refresh restarts the window',
+        );
+      },
+    );
   });
 
   group('notification copy', () {

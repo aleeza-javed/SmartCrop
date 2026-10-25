@@ -724,14 +724,28 @@ class AlertMonitorService {
       _side('$paramKey|high').lastValue ??
       0;
 
+  /// A rule change genuinely redefines the condition, so the band, the
+  /// dwell counter, the recovery progress, the held direction and the
+  /// outbox re-arm - but the cooldown stamps survive untouched: the user
+  /// has just heard about this parameter, and a backend table that flips
+  /// between sources every few minutes must not re-arm the alarm into a
+  /// re-fire each time it does (audit S6: 90 notifications in 3 hours).
   void _dropStateFor(String paramKey) {
     _bands.remove(paramKey);
     _dwell.remove(paramKey);
+    _recoveryRuns.remove(paramKey);
     _directions.remove(paramKey);
-    _sides.remove('$paramKey|low');
-    _sides.remove('$paramKey|high');
-    _sides.remove('$paramKey|recovered');
+    for (final suffix in const ['|low', '|high', '|recovered']) {
+      final side = _sides['$paramKey$suffix'];
+      if (side != null) {
+        side.band = null;
+        side.lastValue = null;
+        // lastNotifiedAt deliberately kept: the cooldown is not the rule's
+        // property, it is an acknowledgement of a delivery.
+      }
+    }
     _outbox.removeWhere((p) => p.sideKey.startsWith('$paramKey|'));
+    _persistState();
   }
 
   bool _cooldownExpired(_SideState side, DateTime now) {
