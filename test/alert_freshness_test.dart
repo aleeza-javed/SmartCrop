@@ -123,7 +123,9 @@ void main() {
         isTrue,
         reason: 'SensorService clamps future stamps to 0 before the gate',
       );
-      expect(monitor.liveness.value.minutesAgo, 0);
+      // Changed with the saved-readings work: the live state carries no
+      // age - the age label only appears while the feed is not live.
+      expect(monitor.liveness.value.minutesAgo, isNull);
       expect(shownCount, 1, reason: 'first-eval critical bypass fires');
     });
 

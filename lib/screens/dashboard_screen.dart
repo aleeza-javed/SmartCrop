@@ -626,7 +626,7 @@ class _SensorLivenessBanner extends StatelessWidget {
           Expanded(
             child: Text(
               offline
-                  ? (state.minutesAgo > 0
+                  ? ((state.minutesAgo ?? 0) > 0
                         ? 'Sensor data is ${state.minutesAgo} min old: alerts paused'
                         : 'Sensor data is not updating: alerts paused')
                   : 'Waiting for live sensor data',

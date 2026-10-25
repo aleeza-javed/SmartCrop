@@ -17,16 +17,16 @@ extension AlertStatusX on AlertStatus {
   /// Sort weight so the most severe band wins when several parameters trip
   /// on the same reading.
   int get weight => switch (this) {
-        AlertStatus.normal => 0,
-        AlertStatus.warning => 1,
-        AlertStatus.critical => 2,
-      };
+    AlertStatus.normal => 0,
+    AlertStatus.warning => 1,
+    AlertStatus.critical => 2,
+  };
 
   String get label => switch (this) {
-        AlertStatus.normal => 'Normal',
-        AlertStatus.warning => 'Warning',
-        AlertStatus.critical => 'Critical',
-      };
+    AlertStatus.normal => 'Normal',
+    AlertStatus.warning => 'Warning',
+    AlertStatus.critical => 'Critical',
+  };
 }
 
 /// Reads a backend-named parameter out of a [SensorData].
@@ -35,15 +35,15 @@ extension AlertStatusX on AlertStatus {
 /// contract of `POST /monitor`. Returns NaN for a parameter the ESP32 does
 /// not report, so such a rule is skipped rather than compared.
 double sensorValueFor(SensorData data, String key) => switch (key) {
-      'N' => data.n,
-      'P' => data.p,
-      'K' => data.k,
-      'temperature' => data.airTemp,
-      'humidity' => data.airHumidity,
-      'ph' => data.pH,
-      'soil_moisture' => data.soilMoisturePercent,
-      _ => double.nan,
-    };
+  'N' => data.n,
+  'P' => data.p,
+  'K' => data.k,
+  'temperature' => data.airTemp,
+  'humidity' => data.airHumidity,
+  'ph' => data.pH,
+  'soil_moisture' => data.soilMoisturePercent,
+  _ => double.nan,
+};
 
 /// A threshold band for one sensor reading.
 ///
@@ -212,6 +212,11 @@ class AlertEvent {
   final DateTime at;
   final String? direction;
 
+  /// True when the value this event describes came from stored data under
+  /// the saved-readings mode: titles get a "Saved data · " prefix and the
+  /// history row is flagged so the marker survives restarts.
+  final bool saved;
+
   const AlertEvent({
     required this.rule,
     required this.value,
@@ -219,6 +224,7 @@ class AlertEvent {
     required this.previous,
     required this.at,
     this.direction,
+    this.saved = false,
   });
 
   /// The parameter came back inside its acceptable range.
@@ -227,7 +233,8 @@ class AlertEvent {
 
   /// The parameter moved into a worse band, e.g. normal -> warning.
   bool get isEscalation =>
-      status.isAbnormal && (previous == null || status.weight > previous!.weight);
+      status.isAbnormal &&
+      (previous == null || status.weight > previous!.weight);
 
   /// Whether this event was caused by being under [AlertRule.min] (as
   /// opposed to over [AlertRule.max]). Only meaningful while the status is
@@ -237,7 +244,12 @@ class AlertEvent {
   /// The authoritative wording/cooldown side of this event: the gate's
   /// pin when present, the value comparison otherwise.
   String get resolvedDirection =>
-      direction ?? (isRecovery ? 'recovered' : isLow ? 'low' : 'high');
+      direction ??
+      (isRecovery
+          ? 'recovered'
+          : isLow
+          ? 'low'
+          : 'high');
 
   /// Notification title: which parameter, and which way it went wrong.
   ///

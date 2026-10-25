@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/alert_rule.dart';
 import '../models/sensor_data.dart';
 import 'active_crop_service.dart';
+import 'saved_readings_service.dart';
 import 'notification_service.dart';
 import 'sensor_service.dart';
 
@@ -20,25 +21,37 @@ enum MonitorLiveness {
   /// of stored data, so evaluation waits for a distinct sample.
   unverified,
 
-  /// LastUpdate is stale: snapshots are stored data, alerts are paused.
+  /// LastUpdate is stale and the saved-readings mode is OFF: snapshots are
+  /// stored data, alerts are paused.
   offline,
+
+  /// The user enabled "use saved readings": the stored snapshot is
+  /// evaluated like a live publish, with [saved] labels on the alerts and
+  /// the age shown on the dashboard.
+  saved,
 }
 
 /// Value carried by [AlertMonitorService.liveness].
 class MonitorLivenessState {
   final MonitorLiveness mode;
 
-  /// Rounded-up age of the LastUpdate stamp in minutes
-  /// (only meaningful for [MonitorLiveness.offline]).
-  final int minutesAgo;
+  /// Rounded-up age of the LastUpdate stamp in minutes. Known for
+  /// [MonitorLiveness.offline] (always) and [MonitorLiveness.saved] (when
+  /// the stamp exists); null everywhere else ("age unknown").
+  final int? minutesAgo;
 
-  const MonitorLivenessState(this.mode, {this.minutesAgo = 0});
+  const MonitorLivenessState(this.mode, {this.minutesAgo});
 
   const MonitorLivenessState.fresh()
     : mode = MonitorLiveness.live,
-      minutesAgo = 0;
+      minutesAgo = null;
+
+  const MonitorLivenessState.saved({this.minutesAgo})
+    : mode = MonitorLiveness.saved;
 
   bool get isLive => mode == MonitorLiveness.live;
+
+  bool get isSaved => mode == MonitorLiveness.saved;
 }
 
 /// How long the same (crop, parameter, direction) condition stays quiet
@@ -148,6 +161,7 @@ class AlertMonitorService {
 
   final DateTime Function() _now;
   final SharedPreferences? _injectedPrefs;
+  final ValueListenable<bool>? _injectedSavedMode;
   SharedPreferences? _prefs;
 
   String _crop;
@@ -209,11 +223,13 @@ class AlertMonitorService {
     DateTime Function()? now,
     SharedPreferences? prefs,
     Future<Duration?> Function()? lastUpdateAge,
+    ValueListenable<bool>? savedMode,
   }) : rules = rules ?? defaultAlertRules,
        _crop = crop ?? '',
        _now = now ?? DateTime.now,
        _injectedPrefs = prefs,
-       _lastUpdateAgeFn = lastUpdateAge {
+       _lastUpdateAgeFn = lastUpdateAge,
+       _injectedSavedMode = savedMode {
     ready = _load();
   }
 
@@ -271,6 +287,17 @@ class AlertMonitorService {
   /// snapshots without a stamp are evaluated normally.
   bool _liveVerified = false;
 
+  /// True while the snapshot currently being evaluated was admitted by the
+  /// saved-readings mode rather than proven live. [AlertEvent]s built
+  /// during that evaluation carry `saved`, which prefixes their titles and
+  /// flags their history rows.
+  bool _snapshotSaved = false;
+
+  /// Wired in [start] (removed in [stop]): flips saved-readings mode at
+  /// runtime re-evaluate the stored snapshot without a restart.
+  ValueListenable<bool>? _savedModeListen;
+  void Function()? _savedModeListener;
+
   Timer? _evalTimer;
   StreamSubscription<SensorData>? _subscription;
   SensorService? _sensorService;
@@ -314,6 +341,14 @@ class AlertMonitorService {
       debugPrint('AlertMonitorService: active crop load failed: $e');
     }
 
+    // The saved-readings toggle must be resilient before the stream starts
+    // so the first snapshot is judged under the mode the user last chose.
+    await SavedReadingsService.instance.load();
+    final listenable = _effectiveSavedMode;
+    _savedModeListener = _handleSavedModeFlip;
+    listenable.addListener(_savedModeListener!);
+    _savedModeListen = listenable;
+
     final stream = sensorStream ?? _sensorService?.sensorDataStream();
     if (stream == null) {
       debugPrint('AlertMonitorService: no sensor stream available');
@@ -326,6 +361,56 @@ class AlertMonitorService {
     );
   }
 
+  /// Runtime mode switch (no restart needed). Flipping ON re-derives the
+  /// liveness from the current stamp and evaluates the newest stored
+  /// snapshot in saved mode; flipping OFF needs no action here - the
+  /// freshness gate simply applies again to the next snapshot, and
+  /// existing cooldown stamps are kept.
+  @visibleForTesting
+  Future<List<AlertEvent>> applySavedReadingsMode() async {
+    await ready;
+    if (!_savedReadingsOn) return const [];
+    // Normally the newest evaluated sample; when nothing has been
+    // evaluated yet, the newest mirrored sample is the stored data.
+    final data = _lastReading ?? sensorData.value;
+    if (data == null) return const [];
+    final provider = _lastUpdateAgeFn ?? _sensorService?.lastUpdateAge;
+    Duration? age;
+    if (provider != null) {
+      try {
+        age = await provider();
+      } catch (e) {
+        debugPrint('AlertMonitorService: LastUpdate check failed: $e');
+      }
+    }
+    if (age != null) {
+      final normalized = age < Duration.zero ? Duration.zero : age;
+      if (normalized < _freshWindow) {
+        // The feed is live again; saved labels must not stick.
+        _replaySignature = null;
+        _liveVerified = true;
+        _snapshotSaved = false;
+        _setLiveness(const MonitorLivenessState.fresh());
+        return const [];
+      }
+      _setLiveness(
+        MonitorLivenessState.saved(
+          minutesAgo: (normalized.inSeconds / 60).ceil(),
+        ),
+      );
+    } else {
+      _setLiveness(const MonitorLivenessState.saved());
+    }
+    _snapshotSaved = true;
+    final events = await onReading(data);
+    _snapshotSaved = false;
+    return events;
+  }
+
+  void _handleSavedModeFlip() {
+    unawaited(applySavedReadingsMode());
+  }
+
   /// Detaches from the sensor stream. Only used by tests.
   void stop() {
     _subscription?.cancel();
@@ -333,6 +418,13 @@ class AlertMonitorService {
     _evalTimer?.cancel();
     _evalTimer = null;
     _pending = null;
+    final listener = _savedModeListener;
+    final listenable = _savedModeListen;
+    if (listener != null && listenable != null) {
+      listenable.removeListener(listener);
+    }
+    _savedModeListener = null;
+    _savedModeListen = null;
   }
 
   /// Newest sample wins: throttle the stream into one evaluation per
@@ -376,9 +468,21 @@ class AlertMonitorService {
       if (normalized < _freshWindow) {
         _replaySignature = null;
         _liveVerified = true;
-        if (!liveness.value.isLive || liveness.value.minutesAgo != 0) {
+        if (!liveness.value.isLive || liveness.value.minutesAgo != null) {
           liveness.value = const MonitorLivenessState.fresh();
         }
+        return true;
+      }
+      if (_savedReadingsOn) {
+        // The user chose to evaluate stored data: treat the snapshot
+        // exactly like a live publish - alerts, cooldowns, delivery and
+        // history all run - with the saved label attached.
+        _snapshotSaved = true;
+        _setLiveness(
+          MonitorLivenessState.saved(
+            minutesAgo: (normalized.inSeconds / 60).ceil(),
+          ),
+        );
         return true;
       }
       // Stale stamp: pause the whole state machine - bands, dwell,
@@ -391,6 +495,12 @@ class AlertMonitorService {
         ),
       );
       return false;
+    }
+    if (_savedReadingsOn) {
+      // No stamp and saved-readings is on: same deal, the age is unknown.
+      _snapshotSaved = true;
+      _setLiveness(const MonitorLivenessState.saved());
+      return true;
     }
     // No stamp available: trust only what this process has proven live.
     if (_liveVerified) {
@@ -412,6 +522,14 @@ class AlertMonitorService {
     _setLiveness(const MonitorLivenessState.fresh());
     return true;
   }
+
+  /// The saved-readings setting this monitor watches: the injected
+  /// listenable (tests) or the shared one (production). Defaults to OFF
+  /// while nothing is wired yet.
+  ValueListenable<bool> get _effectiveSavedMode =>
+      _injectedSavedMode ?? SavedReadingsService.instance.enabled;
+
+  bool get _savedReadingsOn => _effectiveSavedMode.value;
 
   void _setLiveness(MonitorLivenessState state) {
     if (liveness.value.mode == state.mode &&
@@ -437,6 +555,7 @@ class AlertMonitorService {
     if (data == null) return const [];
     final fromStream = identical(data, pendingReading);
     _pending = null;
+    if (fromStream) _snapshotSaved = false;
 
     final signature = SensorService.signatureOf(data);
     if (!force && signature == _lastEvaluatedSignature) {
@@ -658,6 +777,7 @@ class AlertMonitorService {
               previous: previous,
               at: now,
               direction: 'recovered',
+              saved: _snapshotSaved,
             ),
           );
           continue;
@@ -705,6 +825,7 @@ class AlertMonitorService {
             previous: previous,
             at: now,
             direction: direction,
+            saved: _snapshotSaved,
           ),
         );
       }
