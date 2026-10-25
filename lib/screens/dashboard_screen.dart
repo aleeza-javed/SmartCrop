@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -106,10 +107,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-    ));
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+      ),
+    );
     _init();
   }
 
@@ -141,8 +144,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadThresholds({bool forceRefresh = false}) async {
     await _thresholds.load(forceRefresh: forceRefresh);
     if (!mounted) return;
-    await _alertMonitor
-        .setRules(_thresholds.rulesForOrFallback(_activeCrop), crop: _activeCrop);
+    await _alertMonitor.setRules(
+      _thresholds.rulesForOrFallback(_activeCrop),
+      crop: _activeCrop,
+    );
   }
 
   Future<void> _setActiveCrop(String crop) async {
@@ -170,29 +175,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
       backgroundColor: AppColors.background,
       body: Column(
         children: [
-              _TopBar(topPad: topPad),
-              Expanded(
-                child: switch (_selectedTab) {
-0 => _HomeTab(
-                  sensorData: _sensorData,
-                  crop: _activeCrop,
-                  onViewSensors: () => setState(() => _selectedTab = 1),
-                  onCropChanged: (index) => _setCrop(index),
-                  onAcceptCrop: (crop) => _setActiveCrop(crop),
-                ),
-                  1 => SensorsTab(crop: _activeCrop),
-                  2 => InsightsTab(sensorData: _sensorData, crop: _activeCrop),
-                  3 => ReportsTab(crop: _activeCrop),
-                  4 => const ProfileScreen(),
+          _TopBar(topPad: topPad),
+          Expanded(
+            child: switch (_selectedTab) {
+              0 => _HomeTab(
+                sensorData: _sensorData,
+                crop: _activeCrop,
+                liveness: _alertMonitor.liveness,
+                onViewSensors: () => setState(() => _selectedTab = 1),
+                onCropChanged: (index) => _setCrop(index),
+                onAcceptCrop: (crop) => _setActiveCrop(crop),
+              ),
+              1 => SensorsTab(crop: _activeCrop),
+              2 => InsightsTab(sensorData: _sensorData, crop: _activeCrop),
+              3 => ReportsTab(crop: _activeCrop),
+              4 => const ProfileScreen(),
               _ => Center(
-                  child: Text(
-                    _tabLabel(_selectedTab),
-                    style: GoogleFonts.plusJakartaSans(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.onBackground),
+                child: Text(
+                  _tabLabel(_selectedTab),
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.onBackground,
                   ),
                 ),
+              ),
             },
           ),
         ],
@@ -209,7 +216,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               label: Text(
                 'Add Field',
                 style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14, fontWeight: FontWeight.w700),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               elevation: 6,
             )
@@ -230,12 +239,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
 class _HomeTab extends StatelessWidget {
   final SensorData? sensorData;
   final String crop;
+
+  /// The monitor's live/paused/unverified notifier: a stale or halted
+  /// sensor feed pauses alerting, so the dashboard says so instead of
+  /// silently misreading hours-old data as "now".
+  final ValueListenable<MonitorLivenessState> liveness;
   final VoidCallback onViewSensors;
   final ValueChanged<int> onCropChanged;
   final ValueChanged<String>? onAcceptCrop;
   const _HomeTab({
     required this.sensorData,
     required this.crop,
+    required this.liveness,
     required this.onViewSensors,
     required this.onCropChanged,
     this.onAcceptCrop,
@@ -256,6 +271,18 @@ class _HomeTab extends StatelessWidget {
             child: _GreetingWeatherRow(airTemp: data?.airTemp),
           ),
           const SizedBox(height: 24),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: ValueListenableBuilder<MonitorLivenessState>(
+              valueListenable: liveness,
+              builder: (context, state, _) => Column(
+                children: [
+                  if (!state.isLive) _SensorLivenessBanner(state: state),
+                  if (!state.isLive) const SizedBox(height: 16),
+                ],
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: _MainFieldCard(sensorData: data),
@@ -291,60 +318,57 @@ class _HomeTab extends StatelessWidget {
           const SizedBox(height: 14),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _FieldOverviewRow(
-              sensorData: data,
-              onTap: onViewSensors,
+            child: _FieldOverviewRow(sensorData: data, onTap: onViewSensors),
+          ),
+          const SizedBox(height: 28),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Active Crop',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onBackground,
+                  ),
+                ),
+                _CropSelector(crop: crop, onChanged: onCropChanged),
+              ],
             ),
           ),
-const SizedBox(height: 28),
-           Padding(
-             padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: Row(
-               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-               children: [
-                 Text(
-                   'Active Crop',
-                   style: GoogleFonts.plusJakartaSans(
-                     fontSize: 18,
-                     fontWeight: FontWeight.w700,
-                     color: AppColors.onBackground,
-                   ),
-                 ),
-                 _CropSelector(
-                   crop: crop,
-                   onChanged: onCropChanged,
-                 ),
-               ],
-             ),
-           ),
-           const SizedBox(height: 14),
-           Padding(
-             padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: _ActiveCropCard(crop: crop),
-           ),
-           const SizedBox(height: 28),
-           Padding(
-             padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: Text(
-               'AI Recommendation',
-               style: GoogleFonts.plusJakartaSans(
-                 fontSize: 18,
-                 fontWeight: FontWeight.w700,
-                 color: AppColors.onBackground,
-               ),
-             ),
-           ),
-           const SizedBox(height: 14),
-           Padding(
-             padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: AiRecommendationCard(
-                 sensorData: data, crop: crop, onAcceptCrop: onAcceptCrop),
-           ),
-           const SizedBox(height: 28),
-           Padding(
-             padding: const EdgeInsets.symmetric(horizontal: 16),
-             child: _StatusAlert(sensorData: data),
-           ),
+          const SizedBox(height: 14),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: _ActiveCropCard(crop: crop),
+          ),
+          const SizedBox(height: 28),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              'AI Recommendation',
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: AppColors.onBackground,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: AiRecommendationCard(
+              sensorData: data,
+              crop: crop,
+              onAcceptCrop: onAcceptCrop,
+            ),
+          ),
+          const SizedBox(height: 28),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: _StatusAlert(sensorData: data),
+          ),
         ],
       ),
     );
@@ -378,15 +402,20 @@ class _NotificationBell extends StatelessWidget {
           return Stack(
             clipBehavior: Clip.none,
             children: [
-              Icon(Icons.notifications_outlined,
-                  size: 26, color: AppColors.onBackground),
+              Icon(
+                Icons.notifications_outlined,
+                size: 26,
+                color: AppColors.onBackground,
+              ),
               if (unread > 0)
                 Positioned(
                   right: -5,
                   top: -5,
                   child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
                     constraints: const BoxConstraints(minWidth: 17),
                     decoration: BoxDecoration(
                       color: const Color(0xFFBA1A1A),
@@ -528,8 +557,11 @@ class _GreetingWeatherRow extends StatelessWidget {
                   color: AppColors.primary.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.wb_sunny_rounded,
-                    color: AppColors.primary, size: 26),
+                child: const Icon(
+                  Icons.wb_sunny_rounded,
+                  color: AppColors.primary,
+                  size: 26,
+                ),
               ),
               const SizedBox(height: 8),
               Text(
@@ -561,6 +593,58 @@ class _GreetingWeatherRow extends StatelessWidget {
 
 // ─── Main Field Card ──────────────────────────────────────────────────────────
 
+/// Small dashboard banner for a paused or unverified sensor feed
+/// (AlertMonitorService.liveness): offline shows how old the stored data
+/// is, unverified means the app just started and no live publish has been
+/// proven yet. Hidden while the feed is live.
+class _SensorLivenessBanner extends StatelessWidget {
+  final MonitorLivenessState state;
+  const _SensorLivenessBanner({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final offline = state.mode == MonitorLiveness.offline;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: offline
+            ? AppColors.errorContainer
+            : AppColors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: offline ? AppColors.errorContainer : AppColors.outlineVariant,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            offline ? Icons.wifi_off : Icons.sensors,
+            size: 18,
+            color: offline ? AppColors.error : AppColors.onSurfaceVariant,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              offline
+                  ? (state.minutesAgo > 0
+                        ? 'Sensor data is ${state.minutesAgo} min old: alerts paused'
+                        : 'Sensor data is not updating: alerts paused')
+                  : 'Waiting for live sensor data',
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: offline
+                    ? AppColors.onErrorContainer
+                    : AppColors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MainFieldCard extends StatelessWidget {
   final SensorData? sensorData;
   const _MainFieldCard({this.sensorData});
@@ -576,10 +660,26 @@ class _MainFieldCard extends StatelessWidget {
     final time =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
-    final moistureStatus = moisture >= 40 ? 'NORMAL' : moisture >= 20 ? 'LOW' : 'DRY';
-    final tempStatus = temp >= 25 && temp <= 35 ? 'NORMAL' : temp > 35 ? 'HOT' : 'COOL';
-    final phStatus = ph >= 6.0 && ph <= 7.5 ? 'NEUTRAL' : ph < 6.0 ? 'ACIDIC' : 'ALKALINE';
-    final rainStatus = rain >= 30 ? 'HIGH' : rain >= 10 ? 'LOW' : 'DRY';
+    final moistureStatus = moisture >= 40
+        ? 'NORMAL'
+        : moisture >= 20
+        ? 'LOW'
+        : 'DRY';
+    final tempStatus = temp >= 25 && temp <= 35
+        ? 'NORMAL'
+        : temp > 35
+        ? 'HOT'
+        : 'COOL';
+    final phStatus = ph >= 6.0 && ph <= 7.5
+        ? 'NEUTRAL'
+        : ph < 6.0
+        ? 'ACIDIC'
+        : 'ALKALINE';
+    final rainStatus = rain >= 30
+        ? 'HIGH'
+        : rain >= 10
+        ? 'LOW'
+        : 'DRY';
 
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
@@ -611,8 +711,11 @@ class _MainFieldCard extends StatelessWidget {
                   color: Colors.white.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Icon(Icons.location_on_outlined,
-                    color: Colors.white, size: 17),
+                child: const Icon(
+                  Icons.location_on_outlined,
+                  color: Colors.white,
+                  size: 17,
+                ),
               ),
               const SizedBox(width: 8),
               Column(
@@ -629,8 +732,11 @@ class _MainFieldCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const Icon(Icons.keyboard_arrow_down_rounded,
-                          color: Colors.white, size: 18),
+                      const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      ),
                     ],
                   ),
                   Text(
@@ -666,8 +772,11 @@ class _MainFieldCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const Icon(Icons.refresh_rounded,
-                          color: Colors.white70, size: 14),
+                      const Icon(
+                        Icons.refresh_rounded,
+                        color: Colors.white70,
+                        size: 14,
+                      ),
                     ],
                   ),
                 ],
@@ -722,8 +831,11 @@ class _CircularMetric extends StatelessWidget {
   final IconData icon;
   final String value;
   final String label;
-  const _CircularMetric(
-      {required this.icon, required this.value, required this.label});
+  const _CircularMetric({
+    required this.icon,
+    required this.value,
+    required this.label,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -735,7 +847,9 @@ class _CircularMetric extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
-                color: Colors.white.withValues(alpha: 0.45), width: 1.5),
+              color: Colors.white.withValues(alpha: 0.45),
+              width: 1.5,
+            ),
             color: Colors.white.withValues(alpha: 0.1),
           ),
           child: Icon(icon, color: Colors.white, size: 32),
@@ -770,8 +884,11 @@ class _CircularMetricText extends StatelessWidget {
   final String text;
   final String value;
   final String label;
-  const _CircularMetricText(
-      {required this.text, required this.value, required this.label});
+  const _CircularMetricText({
+    required this.text,
+    required this.value,
+    required this.label,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -783,7 +900,9 @@ class _CircularMetricText extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
-                color: Colors.white.withValues(alpha: 0.45), width: 1.5),
+              color: Colors.white.withValues(alpha: 0.45),
+              width: 1.5,
+            ),
             color: Colors.white.withValues(alpha: 0.1),
           ),
           child: Center(
@@ -862,13 +981,41 @@ class _FieldOverviewRow extends StatelessWidget {
 
     return Row(
       children: [
-        Expanded(child: _OverviewCard(top: 'N', value: '${n.toStringAsFixed(0)} ppm', status: n.toNutrientStatus().dashboardLabel, onTap: onTap)),
+        Expanded(
+          child: _OverviewCard(
+            top: 'N',
+            value: '${n.toStringAsFixed(0)} ppm',
+            status: n.toNutrientStatus().dashboardLabel,
+            onTap: onTap,
+          ),
+        ),
         const SizedBox(width: 10),
-        Expanded(child: _OverviewCard(top: 'P', value: '${p.toStringAsFixed(0)} ppm', status: p.toNutrientStatus().dashboardLabel, onTap: onTap)),
+        Expanded(
+          child: _OverviewCard(
+            top: 'P',
+            value: '${p.toStringAsFixed(0)} ppm',
+            status: p.toNutrientStatus().dashboardLabel,
+            onTap: onTap,
+          ),
+        ),
         const SizedBox(width: 10),
-        Expanded(child: _OverviewCard(top: 'K', value: '${k.toStringAsFixed(0)} ppm', status: k.toNutrientStatus().dashboardLabel, onTap: onTap)),
+        Expanded(
+          child: _OverviewCard(
+            top: 'K',
+            value: '${k.toStringAsFixed(0)} ppm',
+            status: k.toNutrientStatus().dashboardLabel,
+            onTap: onTap,
+          ),
+        ),
         const SizedBox(width: 10),
-        Expanded(child: _OverviewCardIcon(icon: Icons.light_mode_outlined, value: '${hum.toStringAsFixed(0)}%', status: 'Good', onTap: onTap)),
+        Expanded(
+          child: _OverviewCardIcon(
+            icon: Icons.light_mode_outlined,
+            value: '${hum.toStringAsFixed(0)}%',
+            status: 'Good',
+            onTap: onTap,
+          ),
+        ),
       ],
     );
   }
@@ -892,58 +1039,62 @@ class _OverviewCard extends StatelessWidget {
   final String value;
   final String status;
   final VoidCallback onTap;
-  const _OverviewCard(
-      {required this.top, required this.value, required this.status, required this.onTap});
+  const _OverviewCard({
+    required this.top,
+    required this.value,
+    required this.status,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.06),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
+        padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            Text(
+              top,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 26,
+                fontWeight: FontWeight.w700,
+                color: AppColors.primary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: GoogleFonts.manrope(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppColors.onBackground,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              status,
+              style: GoogleFonts.manrope(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
-      child: Column(
-        children: [
-          Text(
-            top,
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 26,
-              fontWeight: FontWeight.w700,
-              color: AppColors.primary,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: GoogleFonts.manrope(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: AppColors.onBackground,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            status,
-            style: GoogleFonts.manrope(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: AppColors.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    ),
     );
   }
 }
@@ -953,8 +1104,12 @@ class _OverviewCardIcon extends StatelessWidget {
   final String value;
   final String status;
   final VoidCallback onTap;
-  const _OverviewCardIcon(
-      {required this.icon, required this.value, required this.status, required this.onTap});
+  const _OverviewCardIcon({
+    required this.icon,
+    required this.value,
+    required this.status,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1022,7 +1177,9 @@ class _ActiveCropCard extends StatelessWidget {
           ),
         ],
         border: Border.all(
-            color: AppColors.primary.withValues(alpha: 0.12), width: 1),
+          color: AppColors.primary.withValues(alpha: 0.12),
+          width: 1,
+        ),
       ),
       child: Row(
         children: [
@@ -1118,7 +1275,9 @@ class AiRecommendationCard extends StatelessWidget {
           ),
         ],
         border: Border.all(
-            color: AppColors.primary.withValues(alpha: 0.12), width: 1),
+          color: AppColors.primary.withValues(alpha: 0.12),
+          width: 1,
+        ),
       ),
       child: Row(
         children: [
@@ -1129,8 +1288,11 @@ class AiRecommendationCard extends StatelessWidget {
               color: AppColors.primary.withValues(alpha: 0.1),
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.eco_rounded,
-                color: AppColors.primary, size: 26),
+            child: const Icon(
+              Icons.eco_rounded,
+              color: AppColors.primary,
+              size: 26,
+            ),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -1150,7 +1312,9 @@ class AiRecommendationCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
                         color: AppColors.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
@@ -1169,8 +1333,11 @@ class AiRecommendationCard extends StatelessWidget {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    const Icon(Icons.trending_up_rounded,
-                        color: Color(0xFF3E6A00), size: 14),
+                    const Icon(
+                      Icons.trending_up_rounded,
+                      color: Color(0xFF3E6A00),
+                      size: 14,
+                    ),
                     const SizedBox(width: 4),
                     Text(
                       'Yield: High',
@@ -1188,15 +1355,16 @@ class AiRecommendationCard extends StatelessWidget {
           GestureDetector(
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => AiCropScreen(
-                        sensorData: sensorData,
-                        crop: crop,
-                        onAcceptCrop: onAcceptCrop,
-                      )),
+              MaterialPageRoute(
+                builder: (_) => AiCropScreen(
+                  sensorData: sensorData,
+                  crop: crop,
+                  onAcceptCrop: onAcceptCrop,
+                ),
+              ),
             ),
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               decoration: BoxDecoration(
                 color: AppColors.primary,
                 borderRadius: BorderRadius.circular(10),
@@ -1228,9 +1396,15 @@ class _StatusAlert extends StatelessWidget {
     final data = sensorData;
     final moisture = data?.soilMoisturePercent ?? 42;
     final isNormal = moisture >= 40;
-    final icon = isNormal ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded;
-    final bgColor = isNormal ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0);
-    final borderColor = isNormal ? AppColors.primary.withValues(alpha: 0.2) : const Color(0xFFFFCC80).withValues(alpha: 0.4);
+    final icon = isNormal
+        ? Icons.check_circle_outline_rounded
+        : Icons.warning_amber_rounded;
+    final bgColor = isNormal
+        ? const Color(0xFFE8F5E9)
+        : const Color(0xFFFFF3E0);
+    final borderColor = isNormal
+        ? AppColors.primary.withValues(alpha: 0.2)
+        : const Color(0xFFFFCC80).withValues(alpha: 0.4);
     final iconColor = isNormal ? AppColors.primary : const Color(0xFFE65100);
     final message = isNormal
         ? 'Auto Irrigation is Active. Soil moisture is normal. No irrigation needed.'
@@ -1301,8 +1475,11 @@ class _CropSelector extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(Icons.arrow_drop_down_rounded,
-                size: 16, color: AppColors.primary),
+            const Icon(
+              Icons.arrow_drop_down_rounded,
+              size: 16,
+              color: AppColors.primary,
+            ),
           ],
         ),
       ),
@@ -1314,8 +1491,11 @@ class _CropSelector extends StatelessWidget {
               child: Row(
                 children: [
                   if (crop == _kCropApiNames[i])
-                    const Icon(Icons.check_circle_rounded,
-                        size: 16, color: AppColors.primary),
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: AppColors.primary,
+                    ),
                   const SizedBox(width: 8),
                   Text(
                     _kCropOptions[i],
@@ -1380,7 +1560,9 @@ class _BottomNav extends StatelessWidget {
                       AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 6),
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
                           color: selected
                               ? AppColors.primary
