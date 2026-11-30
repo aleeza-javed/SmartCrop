@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Thrown when the SmartCrop backend answers with a non-200 status.
@@ -389,9 +390,29 @@ class MonitoringResult {
 }
 
 class CropApiService {
-  // Android emulator: http://10.0.2.2:5000
-  // iOS simulator / real device: use your Mac's IP
-  static const baseUrl = 'http://192.168.18.84:5000';
+  // Optional compile-time override, e.g.
+  //   --dart-define=SMARTCROP_API=http://10.0.2.2:5000
+  //   --dart-define=SMARTCROP_API=http://<mac-lan-ip>:5000   (physical device)
+  // The LAN IP changes whenever WiFi reconnects, so it must not be baked in.
+  static const _configuredBaseUrl = String.fromEnvironment('SMARTCROP_API');
+
+  /// Backend base URL.
+  ///
+  /// A compile-time `SMARTCROP_API` always wins. Without it the default is
+  /// chosen per platform so the usual development targets work with no flags:
+  /// the Android emulator reaches the host through 10.0.2.2, while the iOS
+  /// simulator, desktop and web share the host loopback (127.0.0.1). A
+  /// physical phone must pass its Mac's LAN IP via `SMARTCROP_API`, because it
+  /// cannot be discovered at build time.
+  static String get baseUrl {
+    if (_configuredBaseUrl.isNotEmpty) return _configuredBaseUrl;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return 'http://10.0.2.2:5000';
+    }
+    return 'http://127.0.0.1:5000';
+  }
+
+  static const _timeout = Duration(seconds: 10);
 
   static Future<List<CropPrediction>> predictCrops({
     required double nitrogen,
@@ -414,7 +435,7 @@ class CropApiService {
         'ph': ph,
         'rainfall': rainfall,
       }),
-    );
+    ).timeout(_timeout);
 
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
@@ -431,7 +452,7 @@ class CropApiService {
     final response = await http.get(
       Uri.parse('$baseUrl/features'),
       headers: {'Content-Type': 'application/json'},
-    );
+    ).timeout(_timeout);
 
     if (response.statusCode == 200) {
       return json.decode(response.body);
