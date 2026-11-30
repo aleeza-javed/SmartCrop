@@ -33,9 +33,33 @@ void main() {
       }
     });
 
-    test('unknown and display-form names return null', () {
-      for (final v in ['', 'millet', 'barley', 'Wheat (Gehun)', 'nonsense']) {
+    test('unknown names return null', () {
+      for (final v in ['', 'millet', 'barley', 'nonsense']) {
         expect(profileFor(v), isNull, reason: v);
+      }
+    });
+
+    test('display and spelling variants resolve to the model crop', () {
+      const cases = {
+        'Wheat (Gehun)': 'wheat',
+        'Rice (Chawal)': 'rice',
+        'Rice (Basmati)': 'rice',
+        'Corn (Maize)': 'maize',
+        'Cotton (Kapas)': 'cotton',
+        'Sugarcane (Ganna)': 'sugarcane',
+        'Chickpea (Chana)': 'chickpea',
+        'Lentils (Masoor)': 'lentil',
+        'Mung Bean (Moong)': 'mungbean',
+        'Citrus (Orange / Kinnow)': 'orange',
+        'Wine Grapes': 'grapes',
+        'Kidney Beans': 'kidneybeans',
+        'Pigeon Peas': 'pigeonpeas',
+        'Black Gram': 'blackgram',
+        'Jowar': 'sorghum',
+        'Paddy': 'rice',
+      };
+      for (final e in cases.entries) {
+        expect(profileFor(e.key)?.name, e.value, reason: e.key);
       }
     });
 

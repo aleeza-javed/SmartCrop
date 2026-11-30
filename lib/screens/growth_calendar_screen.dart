@@ -6,30 +6,32 @@ import '../models/sensor_data.dart';
 import '../services/crop_tracking_service.dart';
 import '../theme/app_colors.dart';
 
-/// Crop Growth Stage Tracker.
+/// Crop Growth Calendar.
 ///
-/// Shows, for the active crop and its saved sowing date, the current growth
+/// Shows, for the active crop and its saved anchor date, the current growth
 /// stage, the next one, what to monitor, and fertilizer and irrigation advice.
 ///
-/// The stage calendar lives in `models/crop_stage.dart`; the sowing date lives
+/// The stage calendar lives in `models/crop_stage.dart`; the anchor date lives
 /// in `CropTrackingService` (SharedPreferences). Live sensor values, when
 /// available, are shown next to the target ranges so a reading can be compared
 /// on the spot.
-class GrowthStageScreen extends StatefulWidget {
+class GrowthCalendarScreen extends StatefulWidget {
+  /// Canonical or display-form crop name. Resolved through `profileFor`, so
+  /// "Maize", "Corn (Maize)" and "maize" all work.
   final String crop;
   final SensorData? sensorData;
 
-  const GrowthStageScreen({
+  const GrowthCalendarScreen({
     super.key,
-    this.crop = 'wheat',
+    required this.crop,
     this.sensorData,
   });
 
   @override
-  State<GrowthStageScreen> createState() => _GrowthStageScreenState();
+  State<GrowthCalendarScreen> createState() => _GrowthCalendarScreenState();
 }
 
-class _GrowthStageScreenState extends State<GrowthStageScreen> {
+class _GrowthCalendarScreenState extends State<GrowthCalendarScreen> {
   static final _tracking = CropTrackingService.instance;
 
   DateTime? _sowingDate;
@@ -37,19 +39,39 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
   String? _variant;
   bool _loading = true;
 
+  /// Guards against an older crop's async read landing after a newer one.
+  int _loadToken = 0;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
+  @override
+  void didUpdateWidget(covariant GrowthCalendarScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.crop == widget.crop) return;
+    // Clear the previous crop's date, season and province immediately so no
+    // stale stage data is rendered while the new crop's settings load.
+    setState(() {
+      _sowingDate = null;
+      _variant = null;
+      _province = null;
+      _loading = true;
+    });
+    _load();
+  }
+
   Future<void> _load() async {
+    final token = ++_loadToken;
+    final crop = widget.crop;
     final results = await Future.wait([
-      _tracking.getSowingDate(widget.crop),
+      _tracking.getSowingDate(crop),
       _tracking.getProvince(),
-      _tracking.getSeasonVariant(widget.crop),
+      _tracking.getSeasonVariant(crop),
     ]);
-    if (!mounted) return;
+    if (!mounted || token != _loadToken) return;
     setState(() {
       _sowingDate = results[0] as DateTime?;
       _province = results[1] as Province?;
@@ -69,6 +91,11 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
     return today.difference(sown).inDays;
   }
 
+  /// The season actually in effect: the one the farmer picked, or the season
+  /// the anchor date implies. Keeps the body, progress and warnings consistent
+  /// even when the season card is only showing a suggestion.
+  String? get _effectiveVariant => _variant ?? _suggestedVariant();
+
   @override
   Widget build(BuildContext context) {
     final profile = profileFor(widget.crop);
@@ -79,7 +106,7 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
     // A future anchor date is a planned sowing, not an error.
     final cycleStatus = profile == null || day == null
         ? null
-        : profile.cycleStatus(day, variantName: _variant);
+        : profile.cycleStatus(day, variantName: _effectiveVariant);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -105,14 +132,14 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
                             profile: profile,
                             sowingDate: _sowingDate,
                             daysSince: day,
-                            variant: _variant,
+                            variant: _effectiveVariant,
                             onEditDate: _pickSowingDate,
                             onClearSowingDate: _clearSowingDate,
                           ),
                         if (profile != null) ...[
                           const SizedBox(height: 14),
                           _ProvinceCard(
-                            provinces: profile.provincesFor(_variant),
+                            provinces: profile.provincesFor(_effectiveVariant),
                             selected: _province,
                             onChanged: _pickProvince,
                           ),
@@ -135,7 +162,7 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
                           _WindowWarningCard(
                             province: _province!,
                             profile: profile,
-                            variant: _variant,
+                            variant: _effectiveVariant,
                           ),
                         ],
                         if (profile != null &&
@@ -175,13 +202,13 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
                             profile: profile,
                             anchorDate: _sowingDate!,
                             daysUntil: -day!,
-                            variant: _variant,
+                            variant: _effectiveVariant,
                           )
                         else
                           _StageBody(
                             profile: profile,
                             day: day ?? 0,
-                            variant: _variant,
+                            variant: _effectiveVariant,
                             anchorDate: _sowingDate,
                             sensorData: widget.sensorData,
                           ),
@@ -209,14 +236,14 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
     final date = _sowingDate;
     final province = _province;
     if (date == null || province == null) return false;
-    return profile.isAfterWindow(date, province, variantName: _variant);
+    return profile.isAfterWindow(date, province, variantName: _effectiveVariant);
   }
 
   bool _isOutsideWindow(CropProfile profile) {
     final date = _sowingDate;
     final province = _province;
     if (date == null || province == null) return false;
-    return profile.isOutsideWindow(date, province, variantName: _variant);
+    return profile.isOutsideWindow(date, province, variantName: _effectiveVariant);
   }
 
   Future<void> _pickProvince(Province province) async {
@@ -264,12 +291,12 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
         await _load();
       } catch (e) {
         _toast('Could not save that date. Please try again.');
-        debugPrint('GrowthStageScreen: save failed: $e');
+        debugPrint('GrowthCalendarScreen: save failed: $e');
       }
     } catch (e) {
       // Never fail silently - say what went wrong instead of doing nothing.
       _toast('Could not open the date picker. Please try again.');
-      debugPrint('GrowthStageScreen: showDatePicker failed: $e');
+      debugPrint('GrowthCalendarScreen: showDatePicker failed: $e');
     }
   }
 
@@ -279,7 +306,7 @@ class _GrowthStageScreenState extends State<GrowthStageScreen> {
       await _load();
     } catch (e) {
       _toast('Could not clear that date. Please try again.');
-      debugPrint('GrowthStageScreen: clear failed: $e');
+      debugPrint('GrowthCalendarScreen: clear failed: $e');
     }
   }
 
@@ -530,22 +557,29 @@ class _PerennialSummaryCard extends StatelessWidget {
               ],
             ),
           ),
-          if (stage != null)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AppColors.primary,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                stage.name,
-                style: GoogleFonts.manrope(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
+          if (stage != null) ...[
+            const SizedBox(width: 10),
+            Flexible(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  stage.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.manrope(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ),
+          ],
         ],
       ),
     );
@@ -944,14 +978,18 @@ class _ProvinceCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 4),
                         ],
-                        Text(
-                          p.label,
-                          style: GoogleFonts.manrope(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: selected == p
-                                ? Colors.white
-                                : AppColors.onSurfaceVariant,
+                        Flexible(
+                          child: Text(
+                            p.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.manrope(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: selected == p
+                                  ? Colors.white
+                                  : AppColors.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ],
@@ -1227,11 +1265,14 @@ class _CropAndDateCard extends StatelessWidget {
                   ],
                 ),
               ),
-              _StagePill(
-                stage: stage,
-                hasDate: hasDate,
-                isPlanned: hasDate && (daysSince ?? 1) < 1,
-                noDateLabel: p?.noDateLabel ?? 'Set sowing date',
+              const SizedBox(width: 10),
+              Flexible(
+                child: _StagePill(
+                  stage: stage,
+                  hasDate: hasDate,
+                  isPlanned: hasDate && (daysSince ?? 1) < 1,
+                  noDateLabel: p?.noDateLabel ?? 'Set sowing date',
+                ),
               ),
             ],
           ),
@@ -1340,6 +1381,8 @@ class _StagePill extends StatelessWidget {
         ),
         child: Text(
           'Planned',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: GoogleFonts.manrope(
             fontSize: 11,
             fontWeight: FontWeight.w700,
@@ -1358,6 +1401,8 @@ class _StagePill extends StatelessWidget {
         ),
         child: Text(
           noDateLabel,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: GoogleFonts.manrope(
             fontSize: 11,
             fontWeight: FontWeight.w700,
@@ -1374,6 +1419,8 @@ class _StagePill extends StatelessWidget {
       ),
       child: Text(
         stage!.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: GoogleFonts.manrope(
           fontSize: 11,
           fontWeight: FontWeight.w700,
@@ -1406,7 +1453,9 @@ class _ProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final total = profile.durationForVariant(variant);
-    final fraction = (day / total).clamp(0.0, 1.0);
+    // Guard against a missing/zero cycle length and a day beyond the cycle:
+    // the progress bar must never divide by zero or exceed 100%.
+    final fraction = total <= 0 ? 0.0 : (day / total).clamp(0.0, 1.0);
 
     return _Card(
       child: Column(
@@ -1415,14 +1464,19 @@ class _ProgressCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Day $day of ~$total',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.onBackground,
+              Expanded(
+                child: Text(
+                  'Day $day of ~$total',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onBackground,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '${(fraction * 100).round()}%',
                 style: GoogleFonts.plusJakartaSans(
@@ -1530,13 +1584,17 @@ class _CurrentStageCard extends StatelessWidget {
             children: [
               Icon(_bandIcon(stage.band), size: 16, color: _bandColor(stage.band)),
               const SizedBox(width: 6),
-              Text(
-                'CURRENT STAGE',
-                style: GoogleFonts.manrope(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                  color: AppColors.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  'CURRENT STAGE',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.manrope(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: AppColors.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -1667,7 +1725,8 @@ class _MonitoringCard extends StatelessWidget {
     final rows = <(String, String, double?)>[
       if (!profile.floodedField)
         ('Soil moisture', target.soilMoisture, s?.soilMoisturePercent),
-      ('Soil temperature', '$target.tempMin-${target.tempMax} °C', s?.soilTemp),
+      ('Soil temperature', '${target.tempMin}-${target.tempMax} °C',
+          s?.soilTemp),
       ('Air humidity', target.humidity, s?.airHumidity),
     ];
 
@@ -1680,13 +1739,17 @@ class _MonitoringCard extends StatelessWidget {
               const Icon(Icons.monitor_heart_outlined,
                   size: 16, color: AppColors.primary),
               const SizedBox(width: 6),
-              Text(
-                'WHAT TO MONITOR',
-                style: GoogleFonts.manrope(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                  color: AppColors.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  'WHAT TO MONITOR',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.manrope(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: AppColors.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -1752,8 +1815,11 @@ class _MonitorRow extends StatelessWidget {
     return Row(
       children: [
         Expanded(
+          flex: 3,
           child: Text(
             label,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
             style: GoogleFonts.manrope(
               fontSize: 12,
               color: AppColors.onSurfaceVariant,
@@ -1761,32 +1827,46 @@ class _MonitorRow extends StatelessWidget {
             ),
           ),
         ),
-        Text(
-          target,
-          style: GoogleFonts.manrope(
-            fontSize: 12,
-            color: AppColors.onBackground,
-            fontWeight: FontWeight.w600,
+        const SizedBox(width: 8),
+        Flexible(
+          flex: 2,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                target,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: GoogleFonts.manrope(
+                  fontSize: 12,
+                  color: AppColors.onBackground,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (reading != null)
+                Container(
+                  margin: const EdgeInsets.only(top: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'now ${reading!.toStringAsFixed(0)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.manrope(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-        if (reading != null) ...[
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              'now ${reading!.toStringAsFixed(0)}',
-              style: GoogleFonts.manrope(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: AppColors.primary,
-              ),
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -1873,24 +1953,31 @@ class _DraftGuidanceCard extends StatelessWidget {
         border: Border.all(color: const Color(0xFF856404).withValues(alpha: 0.3)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xFF856404),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              'Draft guidance',
-              style: GoogleFonts.manrope(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
+          Flexible(
+            flex: 2,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF856404),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                'Draft guidance',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.manrope(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
               ),
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
+            flex: 3,
             child: Text(
               'These stage boundaries have not been checked by an '
               'agronomist. Treat them as a starting point.',
@@ -2236,7 +2323,7 @@ class _Header extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Growth Stage Tracker',
+                  'Growth Calendar',
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 18,
                     fontWeight: FontWeight.w700,

@@ -15,14 +15,14 @@ import '../widgets/saved_readings.dart';
 
 import 'ai_crop_screen.dart';
 import 'fertilizer_screen.dart';
-import 'growth_stage_screen.dart';
+import 'growth_calendar_screen.dart';
 import 'irrigation_screen.dart';
 
 class InsightsTab extends StatefulWidget {
   final SensorData? sensorData;
   final String crop;
 
-  const InsightsTab({super.key, this.sensorData, this.crop = 'wheat'});
+  const InsightsTab({super.key, this.sensorData, required this.crop});
 
   @override
   State<InsightsTab> createState() => _InsightsTabState();
@@ -39,7 +39,7 @@ class _InsightsTabState extends State<InsightsTab> {
 
   FieldLocation? _fieldLocation;
 
-  // Growth Stage Tracker badge state, driven by CropTrackingService.
+  // Growth Calendar badge state, driven by CropTrackingService.
   String _growthStageBadge = 'Set sowing date';
   bool _growthHasStage = false;
 
@@ -250,6 +250,11 @@ class _InsightsTabState extends State<InsightsTab> {
         oldWidget.sensorData != widget.sensorData) {
       _fetchAlertCount();
     }
+    if (oldWidget.crop != widget.crop) {
+      // The saved date and season are per crop, so the badge must be rebuilt
+      // for the new crop rather than keeping the previous crop's stage.
+      _loadGrowthBadge();
+    }
   }
 
   @override
@@ -380,11 +385,11 @@ class _InsightsTabState extends State<InsightsTab> {
           const SizedBox(height: 14),
 
           // ─────────────────────────────────────────────
-          // GROWTH STAGE TRACKER
+          // GROWTH CALENDAR
           // ─────────────────────────────────────────────
           _InsightEntryCard(
-            title: 'Growth Stage Tracker',
-            subtitle: 'Follow your crop from sowing to harvest',
+            title: 'Growth Calendar',
+            subtitle: 'Your crop’s stages from sowing to harvest',
             icon: Icons.timeline_rounded,
             iconBg: const Color(0xFF00695C),
             badge: _growthStageBadge,
@@ -393,7 +398,7 @@ class _InsightsTabState extends State<InsightsTab> {
               await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => GrowthStageScreen(
+                  builder: (_) => GrowthCalendarScreen(
                     crop: widget.crop,
                     sensorData: widget.sensorData,
                   ),

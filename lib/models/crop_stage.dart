@@ -437,21 +437,34 @@ class CropProfile {
   }
 
   /// Effective stage list for [variantName], falling back to the defaults.
+  ///
+  /// Sorghum, sunflower and tomato keep their stages only on their season
+  /// variants, so a null/unknown variant would otherwise resolve to an empty
+  /// table and the screen would wrongly read the crop as finished on day one.
+  /// Falling back to the first season keeps stage lookup, progress and the
+  /// calendar working before the farmer has picked a season.
   List<CropStage> stagesForVariant(String? variantName) {
     final v = variantByName(variantName);
-    return v?.stages ?? stages;
+    if (v != null) return v.stages;
+    if (stages.isNotEmpty) return stages;
+    return variants.isNotEmpty ? variants.first.stages : stages;
   }
 
   int durationForVariant(String? variantName) {
     final v = variantByName(variantName);
-    return v?.typicalDuration ?? typicalDuration;
+    if (v != null) return v.typicalDuration;
+    if (stages.isNotEmpty || variants.isEmpty) return typicalDuration;
+    return variants.first.typicalDuration;
   }
 
   /// Windows for [variantName], or the crop's own windows for a single-season
-  /// crop.
+  /// crop. Variant-only crops fall back to their first season so the
+  /// out-of-window warning still has something to compare against.
   List<SowingWindow> windowsForVariant(String? variantName) {
     final v = variantByName(variantName);
-    return v?.windows ?? sowingWindows;
+    if (v != null) return v.windows;
+    if (sowingWindows.isNotEmpty || variants.isEmpty) return sowingWindows;
+    return variants.first.windows;
   }
 
   /// Provinces for [variantName]. A season variant may narrow the crop's list,
@@ -3304,10 +3317,65 @@ final Map<String, CropProfile> cropProfiles = {
 
 };
 
+/// Spelling and display variants that map onto a model crop key.
+///
+/// The Random Forest's labels are the canonical keys (see [cropProfiles]), but
+/// crop names also arrive from field forms and free text ("Rice (Chawal)",
+/// "Corn (Maize)", "Kinnow"). Keeping the aliases here means every caller -
+/// the growth calendar, the Insights badge and tracking storage reads - resolves
+/// the same crop from one place.
+const Map<String, String> _cropAliases = {
+  'corn': 'maize',
+  'paddy': 'rice',
+  'gehun': 'wheat',
+  'gandum': 'wheat',
+  'chana': 'chickpea',
+  'chickpeas': 'chickpea',
+  'masoor': 'lentil',
+  'lentils': 'lentil',
+  'moong': 'mungbean',
+  'mung': 'mungbean',
+  'moth': 'mothbeans',
+  'jowar': 'sorghum',
+  'kapas': 'cotton',
+  'ganna': 'sugarcane',
+  'kinnow': 'orange',
+  'citrus': 'orange',
+  'wine grapes': 'grapes',
+  'grape': 'grapes',
+  'kidney beans': 'kidneybeans',
+  'pigeon peas': 'pigeonpeas',
+  'black gram': 'blackgram',
+  'water melon': 'watermelon',
+  'coconut palm': 'coconut',
+};
+
+/// Reduce a human-supplied crop name to a [cropProfiles] key.
+///
+/// Case and surrounding whitespace are ignored, a trailing parenthetical is
+/// dropped ("Rice (Basmati)" -> "rice"), punctuation is treated as a space, and
+/// common spelling variants are mapped through [_cropAliases]. The result is
+/// not guaranteed to exist in [cropProfiles]; [profileFor] still returns null
+/// for a crop the model does not know.
+String normalizeCropKey(String crop) {
+  var key = crop.trim().toLowerCase();
+  // Drop parentheticals: "rice (basmati)", "corn (maize)", "citrus (orange)".
+  key = key.replaceAll(RegExp(r'\([^)]*\)'), ' ');
+  // Treat every run of non-alphanumerics as a single space.
+  key = key.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+  final alias = _cropAliases[key];
+  if (alias != null) return alias;
+  // Join spaced forms: "mung bean" -> "mungbean", "kidney beans" -> ...
+  return key.replaceAll(' ', '');
+}
+
 /// The profile for [crop], or null when the crop is unknown.
+///
+/// Accepts the model's canonical key as well as case, whitespace, parenthetical
+/// and spelling variants, so every one of the 30 model crops resolves no matter
+/// how its name reached the screen.
 CropProfile? profileFor(String crop) {
-  final key = crop.trim().toLowerCase();
-  return cropProfiles[key];
+  return cropProfiles[normalizeCropKey(crop)];
 }
 
 /// How many crops have a stage calendar. All 30 model classes are covered.
