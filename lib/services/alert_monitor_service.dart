@@ -54,10 +54,14 @@ class MonitorLivenessState {
   bool get isSaved => mode == MonitorLiveness.saved;
 }
 
-/// How long the same (crop, parameter, direction) condition stays quiet
-/// after a notification. A field sitting out of range for a week gets one
-/// alert per direction per hour, not one per sensor sample.
-const Duration alertCooldown = Duration(minutes: 60);
+/// Default quiet period for the same (crop, parameter) condition after a
+/// notification. A field sitting out of range for a week gets one alert per
+/// parameter per cooldown, not one per sensor sample.
+///
+/// Per-rule overrides live on [AlertRule.cooldown] (backend
+/// `cooldown_minutes`); this constant is the fallback for rules that do not
+/// set one.
+const Duration alertCooldown = defaultAlertCooldown;
 
 /// Consecutive abnormal readings required before the first alert fires, so a
 /// single glitched sample (or one noisy spike) stays silent.
@@ -116,8 +120,9 @@ class _SideState {
 /// severity band; per (crop, parameter, *direction*) it is the time of the
 /// last notification for that direction. Together they give:
 ///
-/// * **Cooldown** - 60 minutes between alerts for the same direction, so a
-///   stable or hovering out-of-range value cannot spam. Because the band and
+/// * **Cooldown** - the rule's own quiet period ([AlertRule.cooldown], 60
+///   minutes by default) between alerts for the same parameter, so a stable
+///   or hovering out-of-range value cannot spam. Because the band and
 ///   timestamps are persisted, a process restart does not reset it, and an
 ///   abnormal condition at launch re-alerts only once the cooldown has
 ///   elapsed.
@@ -766,7 +771,7 @@ class AlertMonitorService {
           _dropPendingAlerts(paramKey);
 
           final recovered = _side('$paramKey|recovered');
-          if (!_cooldownExpired(recovered, now)) continue;
+          if (!_cooldownExpired(recovered, now, rule.cooldown)) continue;
           // Delivered-stamps only: the recovered cooldown starts when the
           // recovery notification is actually sent (see onReading).
           events.add(
@@ -806,7 +811,7 @@ class AlertMonitorService {
         // appear as two alarms about the same instability (audit S3/S5).
         final gateOpen =
             (dwell >= alertDwellReadings || bypassEligible || pendingRetry) &&
-            _alertCooldownOpen(paramKey, now);
+            _alertCooldownOpen(paramKey, now, rule.cooldown);
         if (!gateOpen) continue;
 
         // The cooldown is a consequence of an alarm the user actually saw.
@@ -1018,16 +1023,21 @@ class AlertMonitorService {
     _persistState();
   }
 
-  bool _cooldownExpired(_SideState side, DateTime now) {
+  bool _cooldownExpired(_SideState side, DateTime now, Duration cooldown) {
     final last = side.lastNotifiedAt;
     if (last == null) return true;
-    return now.isAfter(last.add(alertCooldown));
+    return now.isAfter(last.add(cooldown));
   }
 
   /// Whether the shared alarm cooldown is over for `$crop|$param`. The two
   /// directions are stamped together on delivery, so the newer of the two
-  /// stamps is the one the user last saw an alarm through.
-  bool _alertCooldownOpen(String paramKey, DateTime now) {
+  /// stamps is the one the user last saw an alarm through. [cooldown] comes
+  /// from the rule, so each sensor can have its own quiet period.
+  bool _alertCooldownOpen(
+    String paramKey,
+    DateTime now,
+    Duration cooldown,
+  ) {
     final low = _side('$paramKey|low').lastNotifiedAt;
     final high = _side('$paramKey|high').lastNotifiedAt;
     final DateTime? newest;
@@ -1039,7 +1049,7 @@ class AlertMonitorService {
       newest = low.isAfter(high) ? low : high;
     }
     if (newest == null) return true;
-    return now.isAfter(newest.add(alertCooldown));
+    return now.isAfter(newest.add(cooldown));
   }
 
   /// Which notification direction [value] belongs to for a rule already in

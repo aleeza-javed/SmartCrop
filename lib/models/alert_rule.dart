@@ -1,5 +1,13 @@
 import 'sensor_data.dart';
 
+/// Quiet period between two notifications for the same condition.
+///
+/// Defaults to one hour. A rule may override it (backend
+/// `cooldown_minutes`, or the [AlertRule.cooldown] constructor argument in
+/// tests) so a fast-moving parameter such as air temperature can be reported
+/// more often than slow soil chemistry without changing the monitor.
+const Duration defaultAlertCooldown = Duration(minutes: 60);
+
 /// Severity band for a single monitored parameter.
 ///
 /// The classification mirrors the backend monitoring engine
@@ -64,6 +72,10 @@ class AlertRule {
   final double buffer;
   final double Function(SensorData data) read;
 
+  /// Minimum spacing between two notifications for this parameter, shared by
+  /// its low and high directions. Defaults to [defaultAlertCooldown].
+  final Duration cooldown;
+
   /// Fertilizer descriptor from the backend config, e.g.
   /// `"nitrogen-based"`. Null for non-nutrient parameters.
   final String? fertilizer;
@@ -76,6 +88,7 @@ class AlertRule {
     required this.max,
     required this.buffer,
     required this.read,
+    this.cooldown = defaultAlertCooldown,
     this.fertilizer,
   });
 
@@ -94,9 +107,26 @@ class AlertRule {
       min: (cfg['min'] as num).toDouble(),
       max: (cfg['max'] as num).toDouble(),
       buffer: (cfg['buffer'] as num?)?.toDouble() ?? 0,
+      cooldown: _cooldownFrom(cfg),
       fertilizer: cfg['fertilizer'] as String?,
       read: read,
     );
+  }
+
+  /// Optional per-parameter override from the backend config. `cooldown_minutes`
+  /// is the documented key; `cooldown_seconds` is accepted for tests and
+  /// short-lived parameters. Missing, zero or negative values keep the
+  /// one-hour default.
+  static Duration _cooldownFrom(Map<String, dynamic> cfg) {
+    final minutes = cfg['cooldown_minutes'];
+    if (minutes is num && minutes > 0) {
+      return Duration(minutes: minutes.round());
+    }
+    final seconds = cfg['cooldown_seconds'];
+    if (seconds is num && seconds > 0) {
+      return Duration(seconds: seconds.round());
+    }
+    return defaultAlertCooldown;
   }
 
   AlertStatus classify(double value) {
