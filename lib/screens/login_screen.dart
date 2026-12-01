@@ -7,7 +7,6 @@ import '../theme/app_colors.dart';
 import '../services/auth_service.dart';
 import 'signup_screen.dart';
 import 'dashboard_screen.dart';
-import 'forgot_password_screen.dart';
 
 const _bgAsset       = 'assets/background image .jpeg';
 const _logoAsset     = 'assets/smartcrop_new.png';
@@ -339,9 +338,8 @@ class _FormCard extends StatelessWidget {
           ),
           const SizedBox(height: 20),
 
-          // Remember me + Forgot password
+          // Remember me
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Row(
                 children: [
@@ -363,21 +361,6 @@ class _FormCard extends StatelessWidget {
                     ),
                   ),
                 ],
-              ),
-              GestureDetector(
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const ForgotPasswordScreen()),
-                ),
-                child: Text(
-                  'Forgot Password?',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primary,
-                  ),
-                ),
               ),
             ],
           ),

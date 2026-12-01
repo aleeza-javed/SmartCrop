@@ -46,7 +46,6 @@ class _HelpCenterScreenState extends State<HelpCenterScreen> {
       items: [
         _FaqItem(q: 'How do I pair my first sensor?', a: 'Go to Sensors tab → tap "Pair Device" → follow the 3-step pairing wizard: Power on, Scan, and Configure.'),
         _FaqItem(q: 'What sensors does SmartCrop support?', a: 'SmartCrop supports soil moisture, NPK, pH, temperature, light intensity, and water flow sensors via Bluetooth Low Energy.'),
-        _FaqItem(q: 'How do I add a new field?', a: 'From the dashboard, tap the "Add Field" button or go to Profile → My Fields → Add New Field.'),
       ],
     ),
     _FaqCategory(

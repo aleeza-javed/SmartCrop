@@ -3,13 +3,12 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/sensor_data.dart';
-import '../services/crop_api_service.dart';
-import '../services/post_throttler.dart';
+import '../models/sensor_reading.dart';
 import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/saved_readings.dart';
+import '../widgets/weather_location_name.dart';
 import 'device_pairing_screen.dart';
-import 'sensor_alert_detail_screen.dart';
 
 class SensorsTab extends StatefulWidget {
   final String crop;
@@ -21,10 +20,8 @@ class SensorsTab extends StatefulWidget {
 
 class _SensorsTabState extends State<SensorsTab> {
   final SensorService _sensorService = SensorService();
-  final PostThrottler _alerts = PostThrottler();
   SensorData? _sensorData;
   StreamSubscription<SensorData>? _subscription;
-  int _alertCount = 0;
 
   @override
   void initState() {
@@ -32,59 +29,13 @@ class _SensorsTabState extends State<SensorsTab> {
     _subscription = _sensorService.sensorDataStream().listen((data) {
       if (mounted) {
         setState(() => _sensorData = data);
-        // History archiving is owned by AlertMonitorService (single writer);
-        // this screen only mirrors the reading and keeps its alert badge
-        // fresh.
-        _fetchAlertCount(data);
       }
     });
-    _fetchAlertCount(null);
-  }
-
-  /// One `/monitor` post per 5s at most, deduped by payload signature, so
-  /// the 5s ESP32 cadence no longer reaches the backend per sample.
-  Future<void> _fetchAlertCount(SensorData? data) async {
-    final d = data ?? _sensorData;
-    if (d == null) return;
-    _alerts.run(
-      '${widget.crop}|${SensorService.signatureOf(d)}',
-      () => _postMonitor(d),
-    );
-  }
-
-  Future<void> _postMonitor(SensorData d) async {
-    try {
-      final current = {
-        'N': d.n,
-        'P': d.p,
-        'K': d.k,
-        'temperature': d.airTemp,
-        'humidity': d.airHumidity,
-        'ph': d.pH,
-        'soil_moisture': d.soilMoisturePercent,
-      };
-      final result = await CropApiService.getMonitoringAlerts(
-        crop: widget.crop,
-        current: current,
-      );
-      if (mounted) {
-        setState(() => _alertCount = result.alerts.length);
-      }
-    } catch (_) {}
-  }
-
-  @override
-  void didUpdateWidget(covariant SensorsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.crop != widget.crop) {
-      _fetchAlertCount(null);
-    }
   }
 
   @override
   void dispose() {
     _subscription?.cancel();
-    _alerts.dispose();
     super.dispose();
   }
 
@@ -161,6 +112,34 @@ class _SensorsTabState extends State<SensorsTab> {
                   status: 'Good',
                   statusColor: _StatusColor.green,
                 ),
+                _SimpleMetricCard(
+                  label: 'Soil Temp',
+                  value: data.soilTemp.toStringAsFixed(1),
+                  unit: '°C',
+                  status: 'Live',
+                  statusColor: _StatusColor.teal,
+                ),
+                _SimpleMetricCard(
+                  label: 'Soil Humidity',
+                  value: data.soilHumidity.toStringAsFixed(0),
+                  unit: '%',
+                  status: 'Live',
+                  statusColor: _StatusColor.teal,
+                ),
+                _SimpleMetricCard(
+                  label: 'EC',
+                  value: data.ec.toStringAsFixed(2),
+                  unit: '',
+                  status: 'Live',
+                  statusColor: _StatusColor.teal,
+                ),
+                _SimpleMetricCard(
+                  label: 'Rain',
+                  value: data.rainPercent.toStringAsFixed(0),
+                  unit: '%',
+                  status: 'Live',
+                  statusColor: _StatusColor.teal,
+                ),
               ],
             ),
           ),
@@ -227,39 +206,9 @@ class _SensorsTabState extends State<SensorsTab> {
             ),
           ),
           const SizedBox(height: 14),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: _TrendChartCard(),
-          ),
-          const SizedBox(height: 28),
-
-          // ── Recent Alerts ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(
-              'Recent Alerts',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: AppColors.onBackground,
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _AlertRow(
-              alertCount: _alertCount,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SensorAlertDetailScreen(
-                    sensorData: _sensorData,
-                    crop: widget.crop,
-                  ),
-                ),
-              ),
-            ),
+            child: _TrendChartCard(crop: widget.crop),
           ),
           const SizedBox(height: 28),
 
@@ -383,41 +332,28 @@ class _LocationCard extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.location_on_outlined,
-                      color: Colors.white70,
-                      size: 13,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Main Field',
-                      style: GoogleFonts.manrope(
-                        fontSize: 12,
-                        color: Colors.white70,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                  ],
+                const Icon(
+                  Icons.location_on_outlined,
+                  color: Colors.white70,
+                  size: 18,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Vehari, Punjab',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    letterSpacing: -0.3,
+                const SizedBox(width: 6),
+                Expanded(
+                  child: WeatherLocationName(
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      letterSpacing: -0.3,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 12),
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -744,7 +680,8 @@ class _NutrientCard extends StatelessWidget {
 // ─── Trend Chart Card ─────────────────────────────────────────────────────────
 
 class _TrendChartCard extends StatefulWidget {
-  const _TrendChartCard();
+  final String crop;
+  const _TrendChartCard({required this.crop});
 
   @override
   State<_TrendChartCard> createState() => _TrendChartCardState();
@@ -752,9 +689,61 @@ class _TrendChartCard extends StatefulWidget {
 
 class _TrendChartCardState extends State<_TrendChartCard> {
   int _range = 0;
+  bool _loading = true;
+  List<SensorReading> _readings = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TrendChartCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.crop != widget.crop) _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() => _loading = true);
+    }
+    try {
+      final readings = await SensorService().fetchHistory(widget.crop);
+      if (!mounted) return;
+      setState(() {
+        _readings = readings;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _readings = const [];
+        _loading = false;
+      });
+    }
+  }
+
+  List<SensorReading> get _window {
+    final now = DateTime.now();
+    final span = _range == 0
+        ? const Duration(hours: 24)
+        : const Duration(days: 7);
+    final from = now.subtract(span);
+    return _readings
+        .where((r) => !r.recordedAt.isBefore(from))
+        .toList(growable: false);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final window = _window;
+    final values = window
+        .map((r) => r.data.soilMoisturePercent)
+        .toList(growable: false);
+    final points = _normalise(values);
+    final delta = values.length >= 2 ? values.last - values.first : null;
+
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
       decoration: BoxDecoration(
@@ -789,50 +778,174 @@ class _TrendChartCardState extends State<_TrendChartCard> {
             ],
           ),
           const SizedBox(height: 6),
-          Row(
-            children: [
-              const Icon(
-                Icons.trending_up_rounded,
-                size: 14,
-                color: AppColors.primary,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                '+2.4% vs yesterday',
-                style: GoogleFonts.manrope(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            height: 110,
-            child: CustomPaint(
-              painter: _LinePainter(range: _range),
-              size: const Size(double.infinity, 110),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children:
-                (_range == 0
-                        ? ['06:00', '12:00', '18:00', 'Now']
-                        : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
-                    .map(
-                      (t) => Text(
-                        t,
+          if (_loading)
+            const SizedBox(
+              height: 150,
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (values.isEmpty)
+            const SizedBox(
+              height: 150,
+              child: _TrendEmptyState(),
+            )
+          else ...[
+            _TrendDelta(delta: delta, range: _range),
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 110,
+              child: points.length >= 2
+                  ? CustomPaint(
+                      painter: _LinePainter(values: points),
+                      size: const Size(double.infinity, 110),
+                    )
+                  : Center(
+                      child: Text(
+                        'Waiting for more readings',
                         style: GoogleFonts.manrope(
-                          fontSize: 10,
-                          color: AppColors.onSurfaceVariant,
+                          fontSize: 12,
                           fontWeight: FontWeight.w600,
+                          color: AppColors.onSurfaceVariant,
                         ),
                       ),
-                    )
-                    .toList(),
+                    ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: _axisLabels(_range)
+                  .map(
+                    (t) => Text(
+                      t,
+                      style: GoogleFonts.manrope(
+                        fontSize: 10,
+                        color: AppColors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Normalises a series into 0..1 for the chart. A flat series draws a
+/// centred line rather than dividing by zero.
+List<double> _normalise(List<double> values) {
+  if (values.isEmpty) return const [];
+  final minValue = values.reduce(min);
+  final maxValue = values.reduce(max);
+  final span = maxValue - minValue;
+  if (span == 0) return values.map((_) => 0.5).toList(growable: false);
+  return values
+      .map((v) => (v - minValue) / span)
+      .toList(growable: false);
+}
+
+List<String> _axisLabels(int range) {
+  final now = DateTime.now();
+  final span = range == 0
+      ? const Duration(hours: 24)
+      : const Duration(days: 7);
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  return List.generate(4, (i) {
+    if (i == 3) return 'Now';
+    final t = now.subtract(span * (1 - i / 3));
+    if (range == 0) {
+      return '${t.hour.toString().padLeft(2, '0')}:'
+          '${t.minute.toString().padLeft(2, '0')}';
+    }
+    return days[t.weekday - 1];
+  });
+}
+
+class _TrendDelta extends StatelessWidget {
+  final double? delta;
+  final int range;
+  const _TrendDelta({required this.delta, required this.range});
+
+  @override
+  Widget build(BuildContext context) {
+    final d = delta;
+    final IconData icon;
+    final Color color;
+    final String text;
+    final window = range == 0 ? '24h' : '7d';
+
+    if (d == null) {
+      icon = Icons.horizontal_rule_rounded;
+      color = AppColors.onSurfaceVariant;
+      text = 'Not enough history yet';
+    } else if (d > 0.05) {
+      icon = Icons.trending_up_rounded;
+      color = AppColors.primary;
+      text = '+${d.toStringAsFixed(1)}% over $window';
+    } else if (d < -0.05) {
+      icon = Icons.trending_down_rounded;
+      color = const Color(0xFFB71C1C);
+      text = '${d.toStringAsFixed(1)}% over $window';
+    } else {
+      icon = Icons.trending_flat_rounded;
+      color = AppColors.onSurfaceVariant;
+      text = 'Stable over $window';
+    }
+
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.manrope(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TrendEmptyState extends StatelessWidget {
+  const _TrendEmptyState();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(
+            Icons.show_chart_rounded,
+            size: 30,
+            color: AppColors.onSurfaceVariant,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'No soil moisture history yet',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppColors.onBackground,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Readings appear here once the sensor is online.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.manrope(
+              fontSize: 11,
+              color: AppColors.onSurfaceVariant,
+            ),
           ),
         ],
       ),
@@ -916,19 +1029,20 @@ class _Chip extends StatelessWidget {
 }
 
 class _LinePainter extends CustomPainter {
-  final int range;
-  _LinePainter({required this.range});
+  final List<double> values;
+  _LinePainter({required this.values});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final pts24h = [0.38, 0.42, 0.55, 0.48, 0.60, 0.52, 0.45, 0.50, 0.42];
-    final pts7d = [0.35, 0.50, 0.45, 0.60, 0.40, 0.55, 0.42];
-    final data = range == 0 ? pts24h : pts7d;
-    final n = data.length;
+    if (values.length < 2) return;
 
-    List<Offset> pts = List.generate(n, (i) {
+    const pad = 6.0;
+    final usable = size.height - pad * 2;
+    final n = values.length;
+
+    final pts = List.generate(n, (i) {
       final x = (i / (n - 1)) * size.width;
-      final y = size.height - data[i] * size.height;
+      final y = pad + (1 - values[i].clamp(0.0, 1.0)) * usable;
       return Offset(x, y);
     });
 
@@ -972,14 +1086,23 @@ class _LinePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    for (final p in pts) {
-      canvas.drawCircle(p, 4, Paint()..color = Colors.white);
-      canvas.drawCircle(p, 3, Paint()..color = AppColors.primary);
+    // Keep dense history clean; only mark the points when there are few.
+    if (n <= 12) {
+      for (final p in pts) {
+        canvas.drawCircle(p, 4, Paint()..color = Colors.white);
+        canvas.drawCircle(p, 3, Paint()..color = AppColors.primary);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(_LinePainter old) => old.range != range;
+  bool shouldRepaint(_LinePainter old) {
+    if (old.values.length != values.length) return true;
+    for (var i = 0; i < values.length; i++) {
+      if (old.values[i] != values[i]) return true;
+    }
+    return false;
+  }
 }
 
 // ─── Device Card ──────────────────────────────────────────────────────────────
@@ -1125,115 +1248,6 @@ class _DeviceCard extends StatelessWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-// ─── Alert Row ────────────────────────────────────────────────────────────────
-
-class _AlertRow extends StatelessWidget {
-  final int alertCount;
-  final VoidCallback onTap;
-  const _AlertRow({required this.alertCount, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFFFCDD2)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFEBEE),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.warning_rounded,
-                color: Color(0xFFB71C1C),
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    alertCount > 0
-                        ? '$alertCount Active Alert${alertCount != 1 ? 's' : ''}'
-                        : 'No Active Alerts',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: alertCount > 0
-                          ? const Color(0xFFB71C1C)
-                          : AppColors.primary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    alertCount > 0
-                        ? 'Tap to view monitoring details'
-                        : 'All nutrient levels within range',
-                    style: GoogleFonts.manrope(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      color: const Color(0xFF6B7A6B),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: alertCount > 0
-                    ? const Color(0xFFFFEBEE)
-                    : const Color(0xFFE8F5E9),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                alertCount > 0
-                    ? '$alertCount Alert${alertCount != 1 ? 's' : ''}'
-                    : 'Normal',
-                style: GoogleFonts.manrope(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  color: const Color(0xFFB71C1C),
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: Color(0xFF6B7A6B),
-              size: 20,
-            ),
-          ],
-        ),
       ),
     );
   }

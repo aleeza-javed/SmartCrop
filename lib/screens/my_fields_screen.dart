@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../theme/app_colors.dart';
-import 'add_field_screen.dart';
 import 'field_detail_screen.dart';
 
 class MyFieldsScreen extends StatefulWidget {
@@ -154,23 +153,6 @@ class _MyFieldsScreenState extends State<MyFieldsScreen> {
             ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const AddFieldScreen()),
-        ),
-        backgroundColor: AppColors.primary,
-        foregroundColor: Colors.white,
-        elevation: 6,
-        icon: const Icon(Icons.add_location_alt_rounded, size: 20),
-        label: Text(
-          'Add New Field',
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
       ),
     );
   }

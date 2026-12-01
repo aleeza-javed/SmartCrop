@@ -4,19 +4,21 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/sensor_data.dart';
+import '../models/weather_model.dart';
 import '../services/active_crop_service.dart';
 import '../services/alert_monitor_service.dart';
 import '../services/crop_threshold_service.dart';
 import '../services/notification_history_service.dart';
 import '../services/saved_readings_service.dart';
+import '../services/weather_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/saved_readings.dart';
+import '../widgets/weather_location_name.dart';
 import 'sensors_screen.dart';
 import 'insights_tab.dart';
 import 'ai_crop_screen.dart';
 import 'reports_tab.dart';
 import 'profile_screen.dart';
-import 'add_field_screen.dart';
 import 'notifications_screen.dart';
 
 const _logoAsset = 'assets/smartcrop_new.png';
@@ -206,25 +208,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ],
       ),
-      floatingActionButton: _selectedTab == 0
-          ? FloatingActionButton.extended(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const AddFieldScreen()),
-              ),
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              icon: const Icon(Icons.add_location_alt_rounded, size: 20),
-              label: Text(
-                'Add Field',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              elevation: 6,
-            )
-          : null,
       bottomNavigationBar: _BottomNav(
         selectedIndex: _selectedTab,
         onTap: (i) => setState(() => _selectedTab = i),
@@ -496,13 +479,69 @@ class _TopBar extends StatelessWidget {
 
 // ─── Greeting + Weather Row ───────────────────────────────────────────────────
 
-class _GreetingWeatherRow extends StatelessWidget {
+class _GreetingWeatherRow extends StatefulWidget {
   final double? airTemp;
   const _GreetingWeatherRow({this.airTemp});
 
   @override
+  State<_GreetingWeatherRow> createState() => _GreetingWeatherRowState();
+}
+
+class _GreetingWeatherRowState extends State<_GreetingWeatherRow>
+    with WidgetsBindingObserver {
+  WeatherData? _weather;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _loadWeather();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _loadWeather();
+  }
+
+  Future<void> _loadWeather() async {
+    if (mounted) {
+      setState(() => _loading = true);
+    }
+    try {
+      final weather = await WeatherService.getWeather();
+      if (!mounted) return;
+      setState(() {
+        _weather = weather;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _weather = null;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final temp = airTemp ?? 28;
+    final weather = _weather;
+    final temp = weather?.temperature ?? widget.airTemp;
+    final tempLabel = temp == null ? '--°C' : '${temp.toStringAsFixed(0)}°C';
+    final conditionLabel = _loading
+        ? 'Loading…'
+        : weather?.condition ?? 'Unavailable';
+    final icon = weather == null
+        ? Icons.wb_cloudy_rounded
+        : _weatherIcon(weather.weatherCode);
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -566,15 +605,15 @@ class _GreetingWeatherRow extends StatelessWidget {
                   color: AppColors.primary.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
-                  Icons.wb_sunny_rounded,
+                child: Icon(
+                  icon,
                   color: AppColors.primary,
                   size: 26,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
-                '${temp.toStringAsFixed(0)}°C',
+                tempLabel,
                 style: GoogleFonts.plusJakartaSans(
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
@@ -583,7 +622,7 @@ class _GreetingWeatherRow extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text(
-                temp >= 30 ? 'Warm' : 'Partly\nCloudy',
+                conditionLabel,
                 style: GoogleFonts.manrope(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -591,6 +630,8 @@ class _GreetingWeatherRow extends StatelessWidget {
                   height: 1.4,
                 ),
                 textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -598,6 +639,23 @@ class _GreetingWeatherRow extends StatelessWidget {
       ],
     );
   }
+}
+
+IconData _weatherIcon(int code) {
+  if (code == 0) return Icons.wb_sunny_rounded;
+  if (code == 1) return Icons.wb_sunny_outlined;
+  if (code == 2) return Icons.wb_cloudy_rounded;
+  if (code == 3) return Icons.cloud_rounded;
+  if (code == 45 || code == 48) return Icons.foggy;
+  if (code >= 51 && code <= 57) return Icons.grain;
+  if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) {
+    return Icons.water_drop_rounded;
+  }
+  if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+    return Icons.ac_unit_rounded;
+  }
+  if (code >= 95) return Icons.thunderstorm_rounded;
+  return Icons.wb_cloudy_rounded;
 }
 
 // ─── Main Field Card ──────────────────────────────────────────────────────────
@@ -657,7 +715,7 @@ class _MainFieldCard extends StatelessWidget {
       ),
       child: Column(
         children: [
-          // Field name row
+          // Weather location row
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -675,38 +733,16 @@ class _MainFieldCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'Main Field',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: Colors.white,
-                        size: 18,
-                      ),
-                    ],
+              Expanded(
+                child: WeatherLocationName(
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
                   ),
-                  Text(
-                    'Vehari, Punjab',
-                    style: GoogleFonts.manrope(
-                      fontSize: 11,
-                      color: Colors.white60,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [

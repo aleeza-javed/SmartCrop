@@ -50,9 +50,5 @@ class AuthService {
     await _auth.signOut();
   }
 
-  Future<void> sendPasswordReset(String email) async {
-    await _auth.sendPasswordResetEmail(email: email);
-  }
-
   User? get currentUser => _auth.currentUser;
 }
