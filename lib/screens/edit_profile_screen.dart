@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:image_picker/image_picker.dart';
-import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../theme/app_colors.dart';
 
@@ -22,38 +20,33 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _emailController = TextEditingController(
     text: FirebaseAuth.instance.currentUser?.email ?? '',
   );
-  final _phoneController = TextEditingController(text: '+92 300 1234567');
-  final _locationController = TextEditingController(text: 'Faisalabad, Punjab');
 
-  XFile? _profileImage;
-  final _imagePicker = ImagePicker();
   bool _saving = false;
 
   @override
   void dispose() {
     _nameController.dispose();
     _emailController.dispose();
-    _phoneController.dispose();
-    _locationController.dispose();
     super.dispose();
-  }
-
-  Future<void> _pickImage() async {
-    final picked = await _imagePicker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 80,
-    );
-    if (picked != null) setState(() => _profileImage = picked);
   }
 
   Future<void> _saveChanges() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
 
+    var emailVerificationSent = false;
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user != null) {
-        await user.updateDisplayName(_nameController.text.trim());
+        final newName = _nameController.text.trim();
+        final newEmail = _emailController.text.trim();
+        if (newName != user.displayName) {
+          await user.updateDisplayName(newName);
+        }
+        if (newEmail != user.email) {
+          await user.verifyBeforeUpdateEmail(newEmail);
+          emailVerificationSent = true;
+        }
         await user.reload();
       }
       if (!mounted) return;
@@ -63,12 +56,16 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             children: [
               const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
               const SizedBox(width: 10),
-              Text(
-                'Profile updated successfully',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
+              Expanded(
+                child: Text(
+                  emailVerificationSent
+                      ? 'Profile updated. Check your inbox to confirm the new email.'
+                      : 'Profile updated successfully',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ],
@@ -113,16 +110,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 key: _formKey,
                 child: Column(
                   children: [
-                    _AvatarSection(
-                      profileImage: _profileImage,
-                      onPickImage: _pickImage,
-                    ),
                     const SizedBox(height: 28),
                     _FormSection(
                       nameController: _nameController,
                       emailController: _emailController,
-                      phoneController: _phoneController,
-                      locationController: _locationController,
                     ),
                     const SizedBox(height: 32),
                     Padding(
@@ -197,105 +188,15 @@ class _Header extends StatelessWidget {
   }
 }
 
-// ─── Avatar Section ───────────────────────────────────────────────────────────
-
-class _AvatarSection extends StatelessWidget {
-  final XFile? profileImage;
-  final VoidCallback onPickImage;
-  const _AvatarSection({required this.profileImage, required this.onPickImage});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 32),
-      child: Column(
-        children: [
-          Stack(
-            children: [
-              Container(
-                width: 100,
-                height: 100,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFB9F474), width: 3),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.2),
-                      blurRadius: 20,
-                      spreadRadius: 2,
-                    ),
-                  ],
-                ),
-                child: ClipOval(
-                  child: profileImage != null
-                      ? Image.file(File(profileImage!.path), fit: BoxFit.cover)
-                      : Image.network(
-                          'https://lh3.googleusercontent.com/aida-public/AB6AXuC0xuPpRW9QYwGaY8ZNsHfMk6fgujlwf5Ph7fSL-gCB633ccbVVoDy1bKpv5Ny40yKA_9OHQSrDxcW6MCIGWLOoIvJQ9Rv9HHp8DZN2G6VB5QB1OODUksuce5frO0nMEJbCprn7Xr5iZjiO81wnlQZqLx66XlohQpEHpwLehLFTwW0vqZkyVM2Sc1xKD6obZyV8nt7PbD4_qoDpyYavyNdSeRZFZAnSE7eo4xpJr7M0W1E9n-UVQJDVJ-GKoHzEUC9gIydbgTQh2LdZ',
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, _) => Container(
-                            color: const Color(0xFFECEFEA),
-                            child: const Icon(Icons.person_rounded, size: 48, color: Color(0xFF6B7A6B)),
-                          ),
-                        ),
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                right: 0,
-                child: GestureDetector(
-                  onTap: onPickImage,
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: AppColors.primary,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 2),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.15),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: const Icon(Icons.photo_camera_rounded, color: Colors.white, size: 17),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          GestureDetector(
-            onTap: onPickImage,
-            child: Text(
-              'Change Photo',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: AppColors.primary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 // ─── Form Section ─────────────────────────────────────────────────────────────
 
 class _FormSection extends StatelessWidget {
   final TextEditingController nameController;
   final TextEditingController emailController;
-  final TextEditingController phoneController;
-  final TextEditingController locationController;
 
   const _FormSection({
     required this.nameController,
     required this.emailController,
-    required this.phoneController,
-    required this.locationController,
   });
 
   @override
@@ -336,23 +237,6 @@ class _FormSection extends StatelessWidget {
                 if (!RegExp(r'^[^@]+@[^@]+\.[^@]+').hasMatch(v)) return 'Enter a valid email';
                 return null;
               },
-            ),
-            _divider(),
-            _ProfileField(
-              controller: phoneController,
-              label: 'Phone Number',
-              icon: Icons.call_rounded,
-              keyboardType: TextInputType.phone,
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9+ ]'))],
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Phone number is required' : null,
-            ),
-            _divider(),
-            _ProfileField(
-              controller: locationController,
-              label: 'Primary Farm Location',
-              icon: Icons.location_on_rounded,
-              keyboardType: TextInputType.streetAddress,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Location is required' : null,
               isLast: true,
             ),
           ],
@@ -371,7 +255,6 @@ class _ProfileField extends StatelessWidget {
   final String label;
   final IconData icon;
   final TextInputType keyboardType;
-  final List<TextInputFormatter>? inputFormatters;
   final String? Function(String?)? validator;
   final bool isFirst;
   final bool isLast;
@@ -381,7 +264,6 @@ class _ProfileField extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.keyboardType,
-    this.inputFormatters,
     this.validator,
     this.isFirst = false,
     this.isLast = false,
@@ -408,7 +290,6 @@ class _ProfileField extends StatelessWidget {
             child: TextFormField(
               controller: controller,
               keyboardType: keyboardType,
-              inputFormatters: inputFormatters,
               validator: validator,
               style: GoogleFonts.plusJakartaSans(
                 fontSize: 15,

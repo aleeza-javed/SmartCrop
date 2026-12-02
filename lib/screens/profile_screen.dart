@@ -9,8 +9,6 @@ import '../services/auth_service.dart';
 import '../services/notification_service.dart';
 import '../services/saved_readings_service.dart';
 import 'edit_profile_screen.dart';
-import 'my_fields_screen.dart';
-import 'connected_sensors_screen.dart';
 import 'field_location_screen.dart';
 import 'help_center_screen.dart';
 import 'login_screen.dart';
@@ -50,6 +48,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _savedReadingsSubtitle() =>
       SavedReadingsService.instance.enabled.value ? 'On' : 'Off';
 
+  String _initials() {
+    final user = FirebaseAuth.instance.currentUser;
+    final name = (user?.displayName ?? '').trim();
+    if (name.isNotEmpty) {
+      final parts = name
+          .split(RegExp(r'\s+'))
+          .where((part) => part.isNotEmpty)
+          .toList();
+      if (parts.length >= 2) {
+        return (parts.first[0] + parts.last[0]).toUpperCase();
+      }
+      return parts.first[0].toUpperCase();
+    }
+    final email = user?.email ?? '';
+    return email.isNotEmpty ? email[0].toUpperCase() : 'U';
+  }
+
+  String _memberSince() {
+    final created = FirebaseAuth.instance.currentUser?.metadata.creationTime;
+    if (created == null) return '';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final local = created.toLocal();
+    return 'Member since ${months[local.month - 1]} ${local.year}';
+  }
+
   Future<void> _logout() async {
     await _authService.logout();
     if (mounted) {
@@ -71,65 +107,133 @@ class _ProfileScreenState extends State<ProfileScreen> {
           const SizedBox(height: 24),
 
           // ── User Info Section ──
-          Center(
-            child: Column(
-              children: [
-                // Name and Email
-                Text(
-                  FirebaseAuth.instance.currentUser?.displayName ?? 'User',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.onBackground,
-                  ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF1B5E20), Color(0xFF2E7D32)],
                 ),
-
-                const SizedBox(height: 4),
-
-                Text(
-                  FirebaseAuth.instance.currentUser?.email ?? '',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14,
-                    color: AppColors.onSurfaceVariant,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF1B5E20).withValues(alpha: 0.35),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
                   ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // Edit Profile Button
-                Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: AppColors.primary, width: 2),
-                    borderRadius: BorderRadius.circular(20),
+                ],
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 32,
+                        backgroundColor: Colors.white.withValues(alpha: 0.18),
+                        child: Text(
+                          _initials(),
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              FirebaseAuth.instance.currentUser?.displayName ??
+                                  'User',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              FirebaseAuth.instance.currentUser?.email ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 13,
+                                color: Colors.white70,
+                              ),
+                            ),
+                            if (_memberSince().isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.calendar_today_rounded,
+                                    size: 12,
+                                    color: Colors.white60,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Expanded(
+                                    child: Text(
+                                      _memberSince(),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.manrope(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white60,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: () => Navigator.push(
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.push(
                         context,
                         MaterialPageRoute(
                           builder: (_) => const EditProfileScreen(),
                         ),
                       ),
-                      borderRadius: BorderRadius.circular(20),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 10,
+                      icon: const Icon(
+                        Icons.edit_rounded,
+                        size: 18,
+                        color: Colors.white,
+                      ),
+                      label: Text(
+                        'Edit Profile',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
                         ),
-                        child: Text(
-                          'Edit Profile',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.primary,
-                          ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.6),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
 
@@ -154,19 +258,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 const SizedBox(height: 12),
 
                 _SettingCard(
-                  icon: Icons.map_rounded,
-                  iconColor: const Color(0xFFB9F474),
-                  title: 'My Fields',
-                  subtitle: '3 Active',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const MyFieldsScreen()),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                _SettingCard(
                   icon: Icons.location_on_rounded,
                   iconColor: AppColors.primary,
                   title: 'Field Location',
@@ -175,21 +266,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     context,
                     MaterialPageRoute(
                       builder: (_) => const FieldLocationScreen(),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                _SettingCard(
-                  icon: Icons.sensors_rounded,
-                  iconColor: const Color(0xFF00796B),
-                  title: 'Connected Sensors',
-                  subtitle: 'Connected',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const ConnectedSensorsScreen(),
                     ),
                   ),
                 ),
