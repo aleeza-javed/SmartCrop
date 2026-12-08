@@ -1,5 +1,10 @@
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+
+import '../models/sensor_data.dart';
+import '../services/alert_monitor_service.dart';
+import '../services/irrigation_service.dart';
 import '../theme/app_colors.dart';
 import 'irrigation_schedule_screen.dart';
 
@@ -13,13 +18,46 @@ class IrrigationScreen extends StatefulWidget {
 }
 
 class _IrrigationScreenState extends State<IrrigationScreen> {
-  String _selectedMode = 'Auto';
-  int _selectedDuration = 20;
-  DateTime? _selectedDate;
-  TimeOfDay? _selectedTime;
+  final IrrigationService _irrigationService = IrrigationService();
+
+  bool _sendingCommand = false;
+
+  Future<void> _sendPumpCommand(bool turnOn) async {
+    if (_sendingCommand) return;
+
+    setState(() => _sendingCommand = true);
+
+    try {
+      await _irrigationService.setPump(turnOn);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            turnOn
+                ? 'Pump command sent. Waiting for ESP32 confirmation.'
+                : 'Pump OFF command sent. Waiting for ESP32 confirmation.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not send pump command: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _sendingCommand = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final monitor = AlertMonitorService.instance;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Column(
@@ -27,163 +65,122 @@ class _IrrigationScreenState extends State<IrrigationScreen> {
           _Header(topPad: MediaQuery.of(context).padding.top),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _IrrigationStatusCard(),
-                  const SizedBox(height: 24),
-                  _sectionTitle('Live Soil Moisture', actionText: 'View History >'),
-                  const SizedBox(height: 12),
-                  _LiveSoilMoistureCard(),
-                  const SizedBox(height: 24),
-                  _sectionTitle('Irrigation Mode'),
-                  const SizedBox(height: 12),
-                  _IrrigationModeSelector(
-                    selectedMode: _selectedMode,
-                    onModeSelected: (mode) {
-                      setState(() => _selectedMode = mode);
-                      if (mode == 'Schedule') {
-                        _showSchedulePicker();
-                      }
+                  StreamBuilder<bool?>(
+                    stream: _irrigationService.pumpStatusStream(),
+                    builder: (context, snapshot) {
+                      return _PumpStatusCard(
+                        pumpOn: snapshot.data,
+                        connected: snapshot.hasData,
+                      );
                     },
                   ),
                   const SizedBox(height: 24),
-                  if (_selectedMode == 'Schedule' &&
-                      (_selectedDate != null || _selectedTime != null))
-                    _ScheduleDisplayCard(
-                      selectedDate: _selectedDate,
-                      selectedTime: _selectedTime,
-                      onEdit: _showSchedulePicker,
-                    ),
-                  const SizedBox(height: 24),
-                  _NextIrrigationCard(),
-                  const SizedBox(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Irrigation Activity',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.onBackground,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => const IrrigationScheduleScreen()),
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.calendar_month_rounded,
-                                  size: 13, color: Colors.white),
-                              const SizedBox(width: 5),
-                              Text(
-                                'Schedule',
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+
+                  _sectionTitle('Irrigation Recommendation'),
                   const SizedBox(height: 12),
-                  _ActivityItem(
-                    title: 'Completed',
-                    time: 'Today • 06:00 AM',
-                    duration: '20 min',
-                    badge: 'AUTO',
+
+                  ValueListenableBuilder(
+                    valueListenable: monitor.liveness,
+                    builder: (context, liveness, _) {
+                      return ValueListenableBuilder<SensorData?>(
+                        valueListenable: monitor.sensorData,
+                        builder: (context, sensorData, _) {
+                          return _RecommendationCard(
+                            data: sensorData,
+                            isLive: liveness.isLive,
+                            rules: monitor.rules,
+                          );
+                        },
+                      );
+                    },
                   ),
-                  const SizedBox(height: 10),
-                  _ActivityItem(
-                    title: 'Completed',
-                    time: 'May 11 • 06:00 AM',
-                    duration: '20 min',
-                    badge: 'AUTO',
+
+                  const SizedBox(height: 24),
+
+                  _sectionTitle('Live Soil Moisture'),
+                  const SizedBox(height: 12),
+
+                  ValueListenableBuilder(
+                    valueListenable: monitor.liveness,
+                    builder: (context, liveness, _) {
+                      return ValueListenableBuilder<SensorData?>(
+                        valueListenable: monitor.sensorData,
+                        builder: (context, sensorData, _) {
+                          return _LiveSoilMoistureCard(
+                            data: sensorData,
+                            isLive: liveness.isLive,
+                            rules: monitor.rules,
+                          );
+                        },
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  _sectionTitle('Irrigation Schedule'),
+                  const SizedBox(height: 12),
+
+                  _ScheduleNavigationCard(
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const IrrigationScheduleScreen(),
+                        ),
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  _sectionTitle('Manual Pump Control'),
+                  const SizedBox(height: 12),
+
+                  StreamBuilder<bool?>(
+                    stream: _irrigationService.pumpStatusStream(),
+                    builder: (context, snapshot) {
+                      return _ManualPumpCard(
+                        pumpOn: snapshot.data,
+                        sending: _sendingCommand,
+                        onPumpOn: () => _sendPumpCommand(true),
+                        onPumpOff: () => _sendPumpCommand(false),
+                      );
+                    },
                   ),
                 ],
               ),
             ),
-          ),
-          // Fixed bottom action bar
-          _FixedBottomActionBar(
-            selectedDuration: _selectedDuration,
-            onDurationSelected: (duration) =>
-                setState(() => _selectedDuration = duration),
           ),
         ],
       ),
     );
   }
 
-  void _showSchedulePicker() async {
-    final pickedDate = await showDatePicker(
-      context: context,
-      initialDate: _selectedDate ?? DateTime.now(),
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 30)),
-    );
-
-    if (pickedDate != null) {
-      setState(() => _selectedDate = pickedDate);
-      
-      if (mounted) {
-        final pickedTime = await showTimePicker(
-          context: context,
-          initialTime: _selectedTime ?? TimeOfDay.now(),
-        );
-        if (pickedTime != null) {
-          setState(() => _selectedTime = pickedTime);
-        }
-      }
-    }
-  }
-
-  Widget _sectionTitle(String title, {String? actionText}) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          title,
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: AppColors.onBackground,
-          ),
-        ),
-        if (actionText != null)
-          Text(
-            actionText,
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFF1565C0),
-            ),
-          ),
-      ],
+  Widget _sectionTitle(String title) {
+    return Text(
+      title,
+      style: GoogleFonts.plusJakartaSans(
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+        color: AppColors.onBackground,
+      ),
     );
   }
 }
 
-// ─── Header ───────────────────────────────────────────────────────────────────
+// --------------------------------------------------
+// HEADER
+// --------------------------------------------------
 
 class _Header extends StatelessWidget {
   final double topPad;
+
   const _Header({required this.topPad});
 
   @override
@@ -203,7 +200,7 @@ class _Header extends StatelessWidget {
             width: 28,
             height: 28,
             fit: BoxFit.contain,
-            alignment: const Alignment(0.24, 0.0),
+            alignment: const Alignment(0.24, 0),
           ),
           const SizedBox(width: 10),
           Text(
@@ -222,125 +219,50 @@ class _Header extends StatelessWidget {
               color: AppColors.surfaceContainerLow,
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.notifications_none_rounded,
-                color: AppColors.onBackground, size: 20),
+            child: const Icon(
+              Icons.water_drop_outlined,
+              color: AppColors.onBackground,
+              size: 20,
+            ),
           ),
         ],
       ),
     );
   }
 }
-// ─── Fixed Bottom Action Bar ──────────────────────────────────────────────────
 
-class _FixedBottomActionBar extends StatelessWidget {
-  final int selectedDuration;
-  final Function(int) onDurationSelected;
+// --------------------------------------------------
+// PUMP STATUS
+// --------------------------------------------------
 
-  const _FixedBottomActionBar({
-    required this.selectedDuration,
-    required this.onDurationSelected,
+class _PumpStatusCard extends StatelessWidget {
+  final bool? pumpOn;
+  final bool connected;
+
+  const _PumpStatusCard({
+    required this.pumpOn,
+    required this.connected,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      padding: EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        12 + MediaQuery.of(context).padding.bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Start Irrigation Now',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppColors.onBackground,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            'Run manually for selected duration.',
-            style: GoogleFonts.manrope(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: AppColors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              _DurationButton(
-                duration: 10,
-                isSelected: selectedDuration == 10,
-                onTap: () => onDurationSelected(10),
-              ),
-              const SizedBox(width: 8),
-              _DurationButton(
-                duration: 20,
-                isSelected: selectedDuration == 20,
-                onTap: () => onDurationSelected(20),
-              ),
-              const SizedBox(width: 8),
-              _DurationButton(
-                duration: 30,
-                isSelected: selectedDuration == 30,
-                onTap: () => onDurationSelected(30),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    color: Color(0xFF1565C0),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.play_arrow_rounded,
-                          color: Colors.white, size: 16),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Start',
-                        style: GoogleFonts.manrope(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-// ─── Irrigation Status Card ───────────────────────────────────────────────────
+    final isOn = pumpOn == true;
 
-class _IrrigationStatusCard extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
+    final title = !connected
+        ? 'Pump status unavailable'
+        : isOn
+            ? 'Pump is ON'
+            : 'Pump is OFF';
+
+    final subtitle = !connected
+        ? 'Waiting for ESP32 status'
+        : isOn
+            ? 'Water pump is currently running'
+            : 'Water pump is currently stopped';
+
     return Container(
-      padding: const EdgeInsets.all(18),
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
@@ -349,68 +271,55 @@ class _IrrigationStatusCard extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              const Icon(Icons.water_drop_rounded,
-                  color: Colors.white70, size: 14),
-              const SizedBox(width: 6),
-              Text(
-                'Active Irrigation · Zone B',
-                style: GoogleFonts.manrope(
-                  fontSize: 11,
-                  color: Colors.white70,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '18 min left',
-                  style: GoogleFonts.manrope(
-                    fontSize: 10,
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              Icons.water_drop_rounded,
+              color: Colors.white,
+              size: 28,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: Colors.white,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: const [
-              _StatPill(label: 'Flow Rate', value: '3.2 L/min'),
-              _StatPill(label: 'Pressure', value: '2.1 bar'),
-              _StatPill(label: 'Soil Moisture', value: '42%'),
-              _StatPill(label: 'Target', value: '60%'),
-            ],
-          ),
-          const SizedBox(height: 16),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: const LinearProgressIndicator(
-              value: 0.6,
-              minHeight: 7,
-              backgroundColor: Colors.white24,
-              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                const SizedBox(height: 5),
+                Text(
+                  subtitle,
+                  style: GoogleFonts.manrope(
+                    fontSize: 12,
+                    color: Colors.white70,
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            '60% towards target moisture level',
-            style: GoogleFonts.manrope(
-              fontSize: 11,
-              color: Colors.white70,
-              fontWeight: FontWeight.w500,
+          Container(
+            width: 11,
+            height: 11,
+            decoration: BoxDecoration(
+              color: !connected
+                  ? Colors.orangeAccent
+                  : isOn
+                      ? Colors.greenAccent
+                      : Colors.white70,
+              shape: BoxShape.circle,
             ),
           ),
         ],
@@ -419,42 +328,183 @@ class _IrrigationStatusCard extends StatelessWidget {
   }
 }
 
-class _StatPill extends StatelessWidget {
-  final String label;
-  final String value;
-  const _StatPill({required this.label, required this.value});
+// --------------------------------------------------
+// IRRIGATION RECOMMENDATION
+// --------------------------------------------------
+
+class _RecommendationCard extends StatelessWidget {
+  final SensorData? data;
+  final bool isLive;
+  final List<dynamic> rules;
+
+  const _RecommendationCard({
+    required this.data,
+    required this.isLive,
+    required this.rules,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
+    double? minimumMoisture;
+
+    for (final rule in rules) {
+      if (rule.key == 'soil_moisture') {
+        minimumMoisture = (rule.min as num).toDouble();
+        break;
+      }
+    }
+
+    final moisture = data?.soilMoisturePercent;
+
+    final validReading = isLive &&
+        data != null &&
+        !data!.isEmpty &&
+        moisture != null &&
+        moisture.isFinite &&
+        moisture >= 0 &&
+        moisture <= 100;
+
+    String title;
+    String message;
+    IconData icon;
+    Color accent;
+    Color background;
+
+    if (!validReading) {
+      title = 'Live data unavailable';
+      message =
+          'A current sensor reading is required before making an irrigation recommendation.';
+      icon = Icons.cloud_off_rounded;
+      accent = Colors.orange.shade800;
+      background = const Color(0xFFFFF3E0);
+    } else if (minimumMoisture == null) {
+      title = 'Recommendation unavailable';
+      message =
+          'The active crop soil-moisture threshold has not been loaded.';
+      icon = Icons.info_outline_rounded;
+      accent = Colors.orange.shade800;
+      background = const Color(0xFFFFF3E0);
+    } else if (moisture < minimumMoisture) {
+      title = 'Irrigation recommended';
+      message =
+          'Soil moisture is ${moisture.toStringAsFixed(1)}%, below the active crop minimum of ${minimumMoisture.toStringAsFixed(1)}%.';
+      icon = Icons.water_drop_rounded;
+      accent = const Color(0xFFC62828);
+      background = const Color(0xFFFFEBEE);
+    } else {
+      title = 'Irrigation not currently required';
+      message =
+          'Soil moisture is ${moisture.toStringAsFixed(1)}%, at or above the active crop minimum of ${minimumMoisture.toStringAsFixed(1)}%.';
+      icon = Icons.check_circle_outline_rounded;
+      accent = const Color(0xFF2E7D32);
+      background = const Color(0xFFE8F5E9);
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: accent, size: 26),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  message,
+                  style: GoogleFonts.manrope(
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.onBackground,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: GoogleFonts.manrope(
-            fontSize: 9,
-            color: Colors.white60,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-// ─── Live Soil Moisture Card ──────────────────────────────────────────────────
+// --------------------------------------------------
+// LIVE SOIL MOISTURE
+// --------------------------------------------------
 
 class _LiveSoilMoistureCard extends StatelessWidget {
+  final SensorData? data;
+  final bool isLive;
+  final List<dynamic> rules;
+
+  const _LiveSoilMoistureCard({
+    required this.data,
+    required this.isLive,
+    required this.rules,
+  });
+
   @override
   Widget build(BuildContext context) {
+    double? minimum;
+    double? maximum;
+
+    for (final rule in rules) {
+      if (rule.key == 'soil_moisture') {
+        minimum = (rule.min as num).toDouble();
+        maximum = (rule.max as num).toDouble();
+        break;
+      }
+    }
+
+    final moisture = data?.soilMoisturePercent;
+
+    final valid = isLive &&
+        data != null &&
+        !data!.isEmpty &&
+        moisture != null &&
+        moisture.isFinite &&
+        moisture >= 0 &&
+        moisture <= 100;
+
+    if (!valid) {
+      return _unavailableMoistureCard();
+    }
+
+    final value = moisture.clamp(0.0, 100.0);
+    final inRange = minimum != null &&
+        maximum != null &&
+        value >= minimum &&
+        value <= maximum;
+
+    final condition = minimum == null || maximum == null
+        ? 'Crop threshold unavailable'
+        : inRange
+            ? 'Within crop range'
+            : value < minimum
+                ? 'Below crop range'
+                : 'Above crop range';
+
+    final conditionColor = minimum == null
+        ? Colors.orange
+        : inRange
+            ? const Color(0xFF2E7D32)
+            : const Color(0xFFC62828);
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -480,25 +530,26 @@ class _LiveSoilMoistureCard extends StatelessWidget {
                   width: 100,
                   height: 100,
                   child: CustomPaint(
-                    painter: GaugePainter(percentage: 0.42),
+                    painter: GaugePainter(
+                      percentage: value / 100,
+                    ),
                   ),
                 ),
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      '42%',
+                      '${value.toStringAsFixed(1)}%',
                       style: GoogleFonts.plusJakartaSans(
-                        fontSize: 22,
+                        fontSize: 21,
                         fontWeight: FontWeight.w700,
                         color: AppColors.onBackground,
                       ),
                     ),
                     Text(
-                      'Normal',
+                      'Moisture',
                       style: GoogleFonts.manrope(
                         fontSize: 11,
-                        fontWeight: FontWeight.w600,
                         color: AppColors.onSurfaceVariant,
                       ),
                     ),
@@ -513,22 +564,25 @@ class _LiveSoilMoistureCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Ideal Range: 30% - 60%',
+                  minimum != null && maximum != null
+                      ? 'Crop range: ${minimum.toStringAsFixed(0)}% - ${maximum.toStringAsFixed(0)}%'
+                      : 'Crop range unavailable',
                   style: GoogleFonts.manrope(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: AppColors.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
-                    value: 0.42,
-                    minHeight: 6,
+                    value: value / 100,
+                    minHeight: 7,
                     backgroundColor: AppColors.surfaceContainerLow,
                     valueColor: const AlwaysStoppedAnimation<Color>(
-                        Color(0xFF1565C0)),
+                      Color(0xFF1565C0),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -544,22 +598,22 @@ class _LiveSoilMoistureCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      'Current: 42%',
+                      'Live sensor reading',
                       style: GoogleFonts.manrope(
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: AppColors.onBackground,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
-                  'Condition: Good',
+                  condition,
                   style: GoogleFonts.manrope(
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFF1565C0),
+                    fontWeight: FontWeight.w700,
+                    color: conditionColor,
                   ),
                 ),
               ],
@@ -569,12 +623,53 @@ class _LiveSoilMoistureCard extends StatelessWidget {
       ),
     );
   }
+
+  Widget _unavailableMoistureCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        children: [
+          Icon(
+            Icons.sensors_off_rounded,
+            size: 36,
+            color: AppColors.onSurfaceVariant,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Soil moisture unavailable',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppColors.onBackground,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            'Waiting for a verified live sensor reading.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.manrope(
+              fontSize: 12,
+              color: AppColors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-// ─── Gauge Painter ────────────────────────────────────────────────────────────
+// --------------------------------------------------
+// GAUGE PAINTER
+// --------------------------------------------------
 
 class GaugePainter extends CustomPainter {
   final double percentage;
+
   GaugePainter({required this.percentage});
 
   @override
@@ -595,204 +690,122 @@ class GaugePainter extends CustomPainter {
       ..strokeWidth = 8
       ..strokeCap = StrokeCap.round;
 
-    final startAngle = -3.14 / 2;
-    final sweepAngle = (3.14 * 2) * percentage;
-
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: radius),
-      startAngle,
-      sweepAngle,
+      -3.14159 / 2,
+      2 * 3.14159 * percentage.clamp(0.0, 1.0),
       false,
       foregroundPaint,
     );
   }
 
   @override
-  bool shouldRepaint(GaugePainter oldDelegate) =>
-      oldDelegate.percentage != percentage;
-}
-
-// ─── Irrigation Mode Selector ─────────────────────────────────────────────────
-
-class _IrrigationModeSelector extends StatelessWidget {
-  final String selectedMode;
-  final Function(String) onModeSelected;
-
-  const _IrrigationModeSelector({
-    required this.selectedMode,
-    required this.onModeSelected,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        _ModeButton(
-          label: 'Auto',
-          icon: Icons.flash_on_rounded,
-          isSelected: selectedMode == 'Auto',
-          onTap: () => onModeSelected('Auto'),
-        ),
-        const SizedBox(width: 12),
-        _ModeButton(
-          label: 'Manual',
-          icon: Icons.schedule_rounded,
-          isSelected: selectedMode == 'Manual',
-          onTap: () => onModeSelected('Manual'),
-        ),
-        const SizedBox(width: 12),
-        _ModeButton(
-          label: 'Schedule',
-          icon: Icons.calendar_month_rounded,
-          isSelected: selectedMode == 'Schedule',
-          onTap: () => onModeSelected('Schedule'),
-        ),
-      ],
-    );
+  bool shouldRepaint(GaugePainter oldDelegate) {
+    return oldDelegate.percentage != percentage;
   }
 }
 
-class _ModeButton extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final bool isSelected;
+// --------------------------------------------------
+// SCHEDULE NAVIGATION
+// --------------------------------------------------
+
+class _ScheduleNavigationCard extends StatelessWidget {
   final VoidCallback onTap;
 
-  const _ModeButton({
-    required this.label,
-    required this.icon,
-    required this.isSelected,
-    required this.onTap,
-  });
+  const _ScheduleNavigationCard({required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(
-            color: isSelected ? Color(0xFFE3F2FD) : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? Color(0xFF1565C0)
-                  : AppColors.outlineVariant,
-              width: isSelected ? 2 : 1,
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.05),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
             ),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 20,
-                color: isSelected
-                    ? Color(0xFF1565C0)
-                    : AppColors.onSurfaceVariant,
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE3F2FD),
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: GoogleFonts.manrope(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: isSelected
-                      ? Color(0xFF1565C0)
-                      : AppColors.onSurfaceVariant,
-                ),
+              child: const Icon(
+                Icons.calendar_month_rounded,
+                color: Color(0xFF1565C0),
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Manage irrigation schedules',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.onBackground,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Set pump start and stop dates and times',
+                    style: GoogleFonts.manrope(
+                      fontSize: 11,
+                      color: AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.arrow_forward_ios_rounded,
+              size: 16,
+              color: Color(0xFF1565C0),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
-// ─── Next Irrigation Card ─────────────────────────────────────────────────────
+// --------------------------------------------------
+// MANUAL PUMP CONTROL
+// --------------------------------------------------
 
-class _ScheduleDisplayCard extends StatelessWidget {
-  final DateTime? selectedDate;
-  final TimeOfDay? selectedTime;
-  final VoidCallback onEdit;
+class _ManualPumpCard extends StatelessWidget {
+  final bool? pumpOn;
+  final bool sending;
+  final VoidCallback onPumpOn;
+  final VoidCallback onPumpOff;
 
-  const _ScheduleDisplayCard({
-    required this.selectedDate,
-    required this.selectedTime,
-    required this.onEdit,
+  const _ManualPumpCard({
+    required this.pumpOn,
+    required this.sending,
+    required this.onPumpOn,
+    required this.onPumpOff,
   });
 
   @override
   Widget build(BuildContext context) {
-    final dateStr = selectedDate != null
-        ? '${selectedDate!.day}/${selectedDate!.month}/${selectedDate!.year}'
-        : '';
-    final timeStr = selectedTime != null
-        ? '${selectedTime!.hour.toString().padLeft(2, '0')}:${selectedTime!.minute.toString().padLeft(2, '0')}'
-        : '';
+    final statusText = pumpOn == null
+        ? 'Waiting for pump status'
+        : pumpOn!
+            ? 'Pump is currently ON'
+            : 'Pump is currently OFF';
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Color(0xFFE3F2FD),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Color(0xFF1565C0), width: 1.5),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.calendar_today_rounded,
-                color: Color(0xFF1565C0), size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Scheduled for',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$dateStr at $timeStr',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF1565C0),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          GestureDetector(
-            onTap: onEdit,
-            child: const Icon(Icons.edit_rounded,
-                color: Color(0xFF1565C0), size: 20),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Next Irrigation Card ─────────────────────────────────────────────────────
-
-class _NextIrrigationCard extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -800,9 +813,9 @@ class _NextIrrigationCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.06),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
@@ -810,201 +823,67 @@ class _NextIrrigationCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Next Irrigation',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppColors.onBackground,
+            statusText,
+            style: GoogleFonts.manrope(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppColors.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.schedule_rounded,
-                    color: AppColors.onSurfaceVariant, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Tomorrow, 06:00 AM',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.onBackground,
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed:
+                      sending || pumpOn == true ? null : onPumpOn,
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('Pump ON'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF2E7D32),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.grey.shade300,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      const Icon(Icons.schedule_rounded,
-                          size: 12, color: AppColors.onSurfaceVariant),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Estimated duration: 20 min',
-                        style: GoogleFonts.manrope(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Activity Item ────────────────────────────────────────────────────────────
-
-class _DurationButton extends StatelessWidget {
-  final int duration;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _DurationButton({
-    required this.duration,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: BoxDecoration(
-          color: isSelected ? Color(0xFFE3F2FD) : AppColors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(10),
-          border: isSelected ? Border.all(color: Color(0xFF1565C0), width: 1.5) : null,
-        ),
-        child: Center(
-          child: Text(
-            '${duration}m',
-            style: GoogleFonts.manrope(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: isSelected ? Color(0xFF1565C0) : AppColors.onSurfaceVariant,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ─── Activity Item ────────────────────────────────────────────────────────────
-
-class _ActivityItem extends StatelessWidget {
-  final String title;
-  final String time;
-  final String duration;
-  final String badge;
-
-  const _ActivityItem({
-    required this.title,
-    required this.time,
-    required this.duration,
-    required this.badge,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 6,
-            offset: const Offset(0, 1),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: const BoxDecoration(
-              color: Color(0xFFE8F5E9),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.check_rounded,
-                color: Color(0xFF2E7D32), size: 18),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.onBackground,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  time,
-                  style: GoogleFonts.manrope(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                duration,
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.onBackground,
                 ),
               ),
-              const SizedBox(height: 4),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Color(0xFFE3F2FD),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  badge,
-                  style: GoogleFonts.manrope(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF1565C0),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed:
+                      sending || pumpOn == false ? null : onPumpOff,
+                  icon: const Icon(Icons.stop_rounded),
+                  label: const Text('Pump OFF'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFC62828),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.grey.shade300,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
+          if (sending) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(
+              color: Color(0xFF1565C0),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Sending command...',
+              style: GoogleFonts.manrope(
+                fontSize: 11,
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+          ],
         ],
       ),
     );
