@@ -189,6 +189,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 onViewSensors: () => setState(() => _selectedTab = 1),
                 onCropChanged: (index) => _setCrop(index),
                 onAcceptCrop: (crop) => _setActiveCrop(crop),
+                onRefreshSensor: () => _alertMonitor.refresh(),
               ),
               1 => SensorsTab(crop: _activeCrop),
               2 => InsightsTab(sensorData: _sensorData, crop: _activeCrop),
@@ -230,6 +231,7 @@ class _HomeTab extends StatelessWidget {
   /// silently misreading hours-old data as "now".
   final ValueListenable<MonitorLivenessState> liveness;
   final VoidCallback onViewSensors;
+  final VoidCallback onRefreshSensor;
   final ValueChanged<int> onCropChanged;
   final ValueChanged<String>? onAcceptCrop;
   const _HomeTab({
@@ -237,6 +239,7 @@ class _HomeTab extends StatelessWidget {
     required this.crop,
     required this.liveness,
     required this.onViewSensors,
+    required this.onRefreshSensor,
     required this.onCropChanged,
     this.onAcceptCrop,
   });
@@ -277,7 +280,14 @@ class _HomeTab extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _MainFieldCard(sensorData: data),
+            child: ValueListenableBuilder<MonitorLivenessState>(
+              valueListenable: liveness,
+              builder: (context, state, _) => _MainFieldCard(
+                sensorData: data,
+                livenessState: state,
+                onRefresh: onRefreshSensor,
+              ),
+            ),
           ),
           const SizedBox(height: 28),
           Padding(
@@ -318,15 +328,21 @@ class _HomeTab extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Active Crop',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.onBackground,
+                Expanded(
+                  child: Text(
+                    'Active Crop',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.onBackground,
+                    ),
                   ),
                 ),
-                _CropSelector(crop: crop, onChanged: onCropChanged),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 150),
+                  child: _CropSelector(crop: crop, onChanged: onCropChanged),
+                ),
               ],
             ),
           ),
@@ -605,11 +621,7 @@ class _GreetingWeatherRowState extends State<_GreetingWeatherRow>
                   color: AppColors.primary.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(
-                  icon,
-                  color: AppColors.primary,
-                  size: 26,
-                ),
+                child: Icon(icon, color: AppColors.primary, size: 26),
               ),
               const SizedBox(height: 8),
               Text(
@@ -662,7 +674,13 @@ IconData _weatherIcon(int code) {
 
 class _MainFieldCard extends StatelessWidget {
   final SensorData? sensorData;
-  const _MainFieldCard({this.sensorData});
+  final MonitorLivenessState livenessState;
+  final VoidCallback? onRefresh;
+  const _MainFieldCard({
+    this.sensorData,
+    required this.livenessState,
+    this.onRefresh,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -670,10 +688,13 @@ class _MainFieldCard extends StatelessWidget {
     final moisture = data?.soilMoisturePercent ?? 42;
     final temp = data?.airTemp ?? 28;
     final ph = data?.pH ?? 6.5;
-    final rain = data?.rainPercent ?? 20;
-    final now = DateTime.now();
-    final time =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final rain = data?.rainPercent ?? 0;
+    final stamp = data?.lastUpdate;
+    final time = stamp == null
+        ? 'Unknown'
+        : '${stamp.hour.toString().padLeft(2, '0')}:'
+              '${stamp.minute.toString().padLeft(2, '0')}';
+    final stale = !livenessState.isLive;
 
     final moistureStatus = moisture >= 40
         ? 'NORMAL'
@@ -685,16 +706,14 @@ class _MainFieldCard extends StatelessWidget {
         : temp > 35
         ? 'HOT'
         : 'COOL';
-    final phStatus = ph >= 6.0 && ph <= 7.5
+    final phStatus = ph <= 0
+        ? 'NO DATA'
+        : ph >= 6.0 && ph <= 7.5
         ? 'NEUTRAL'
         : ph < 6.0
         ? 'ACIDIC'
         : 'ALKALINE';
-    final rainStatus = rain >= 30
-        ? 'HIGH'
-        : rain >= 10
-        ? 'LOW'
-        : 'DRY';
+    final rainStatus = rain > 0 ? 'RAIN DETECTED' : 'NO RAIN';
 
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
@@ -761,14 +780,21 @@ class _MainFieldCard extends StatelessWidget {
                         style: GoogleFonts.plusJakartaSans(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: stale ? const Color(0xFFFFE082) : Colors.white,
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const Icon(
-                        Icons.refresh_rounded,
-                        color: Colors.white70,
-                        size: 14,
+                      GestureDetector(
+                        onTap: onRefresh,
+                        behavior: HitTestBehavior.opaque,
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white70,
+                            size: 14,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -777,42 +803,68 @@ class _MainFieldCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 28),
-          // Circular metrics row
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _CircularMetric(
-                icon: Icons.water_drop_outlined,
-                value: '${moisture.toStringAsFixed(0)}%',
-                label: 'SOIL\nMOISTURE',
-              ),
-              _CircularMetric(
-                icon: Icons.thermostat_outlined,
-                value: '${temp.toStringAsFixed(0)}°C',
-                label: 'TEMPER-\nATURE',
-              ),
-              _CircularMetricText(
-                text: 'pH',
-                value: ph.toStringAsFixed(1),
-                label: 'pH LEVEL',
-              ),
-              _CircularMetric(
-                icon: Icons.cloudy_snowing,
-                value: '${rain.toStringAsFixed(0)}%',
-                label: 'RAIN\nCHANCE',
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          // Status row
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _MetricStatus(label: moistureStatus),
-              _MetricStatus(label: tempStatus),
-              _MetricStatus(label: phStatus),
-              _MetricStatus(label: rainStatus),
-            ],
+          // Circular metrics row. The diameter shrinks on narrow phones so
+          // four columns never exceed the card width (the old fixed 74px
+          // circles overflowed by 8px on 360dp screens).
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 6.0;
+              final diameter = ((constraints.maxWidth - gap * 3) / 4).clamp(
+                46.0,
+                74.0,
+              );
+              return Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: _CircularMetric(
+                          icon: Icons.water_drop_outlined,
+                          value: '${moisture.toStringAsFixed(0)}%',
+                          label: 'SOIL\nMOISTURE',
+                          diameter: diameter,
+                        ),
+                      ),
+                      Expanded(
+                        child: _CircularMetric(
+                          icon: Icons.thermostat_outlined,
+                          value: '${temp.toStringAsFixed(0)}°C',
+                          label: 'TEMPER-\nATURE',
+                          diameter: diameter,
+                        ),
+                      ),
+                      Expanded(
+                        child: _CircularMetricText(
+                          text: 'pH',
+                          value: ph.toStringAsFixed(1),
+                          label: 'pH LEVEL',
+                          diameter: diameter,
+                        ),
+                      ),
+                      Expanded(
+                        child: _CircularMetric(
+                          icon: Icons.water_drop_rounded,
+                          value: '${rain.toStringAsFixed(0)}%',
+                          label: 'RAIN\nSENSOR',
+                          diameter: diameter,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  // Status row
+                  Row(
+                    children: [
+                      Expanded(child: _MetricStatus(label: moistureStatus)),
+                      Expanded(child: _MetricStatus(label: tempStatus)),
+                      Expanded(child: _MetricStatus(label: phStatus)),
+                      Expanded(child: _MetricStatus(label: rainStatus)),
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -824,10 +876,12 @@ class _CircularMetric extends StatelessWidget {
   final IconData icon;
   final String value;
   final String label;
+  final double diameter;
   const _CircularMetric({
     required this.icon,
     required this.value,
     required this.label,
+    this.diameter = 74,
   });
 
   @override
@@ -835,8 +889,8 @@ class _CircularMetric extends StatelessWidget {
     return Column(
       children: [
         Container(
-          width: 74,
-          height: 74,
+          width: diameter,
+          height: diameter,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
@@ -845,15 +899,22 @@ class _CircularMetric extends StatelessWidget {
             ),
             color: Colors.white.withValues(alpha: 0.1),
           ),
-          child: Icon(icon, color: Colors.white, size: 32),
+          child: Icon(
+            icon,
+            color: Colors.white,
+            size: diameter >= 64 ? 32 : 24,
+          ),
         ),
         const SizedBox(height: 10),
-        Text(
-          value,
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
           ),
         ),
         const SizedBox(height: 3),
@@ -877,10 +938,12 @@ class _CircularMetricText extends StatelessWidget {
   final String text;
   final String value;
   final String label;
+  final double diameter;
   const _CircularMetricText({
     required this.text,
     required this.value,
     required this.label,
+    this.diameter = 74,
   });
 
   @override
@@ -888,8 +951,8 @@ class _CircularMetricText extends StatelessWidget {
     return Column(
       children: [
         Container(
-          width: 74,
-          height: 74,
+          width: diameter,
+          height: diameter,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
@@ -902,7 +965,7 @@ class _CircularMetricText extends StatelessWidget {
             child: Text(
               text,
               style: GoogleFonts.plusJakartaSans(
-                fontSize: 22,
+                fontSize: diameter >= 64 ? 22 : 18,
                 fontWeight: FontWeight.w700,
                 color: Colors.white,
               ),
@@ -910,12 +973,15 @@ class _CircularMetricText extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        Text(
-          value,
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
           ),
         ),
         const SizedBox(height: 3),
@@ -941,8 +1007,8 @@ class _MetricStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 74,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
       child: Text(
         label,
         style: GoogleFonts.manrope(
@@ -970,14 +1036,14 @@ class _FieldOverviewRow extends StatelessWidget {
     final n = data?.n ?? 38;
     final p = data?.p ?? 24;
     final k = data?.k ?? 210;
-    final hum = data?.airHumidity ?? 65;
+    final ec = data?.ec ?? 0;
 
     return Row(
       children: [
         Expanded(
           child: _OverviewCard(
             top: 'N',
-            value: '${n.toStringAsFixed(0)} ppm',
+            value: n > 0 ? '${n.toStringAsFixed(0)} ppm' : '--',
             status: n.toNutrientStatus().dashboardLabel,
             onTap: onTap,
           ),
@@ -986,7 +1052,7 @@ class _FieldOverviewRow extends StatelessWidget {
         Expanded(
           child: _OverviewCard(
             top: 'P',
-            value: '${p.toStringAsFixed(0)} ppm',
+            value: p > 0 ? '${p.toStringAsFixed(0)} ppm' : '--',
             status: p.toNutrientStatus().dashboardLabel,
             onTap: onTap,
           ),
@@ -995,17 +1061,17 @@ class _FieldOverviewRow extends StatelessWidget {
         Expanded(
           child: _OverviewCard(
             top: 'K',
-            value: '${k.toStringAsFixed(0)} ppm',
+            value: k > 0 ? '${k.toStringAsFixed(0)} ppm' : '--',
             status: k.toNutrientStatus().dashboardLabel,
             onTap: onTap,
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: _OverviewCardIcon(
-            icon: Icons.light_mode_outlined,
-            value: '${hum.toStringAsFixed(0)}%',
-            status: 'Good',
+          child: _OverviewCard(
+            top: 'EC',
+            value: ec > 0 ? ec.toStringAsFixed(2) : '--',
+            status: ec > 0 ? 'Live' : 'No data',
             onTap: onTap,
           ),
         ),
@@ -1017,6 +1083,8 @@ class _FieldOverviewRow extends StatelessWidget {
 extension on NutrientStatus {
   String get dashboardLabel {
     switch (this) {
+      case NutrientStatus.unknown:
+        return 'No data';
       case NutrientStatus.adequate:
         return 'Adequate';
       case NutrientStatus.low:
@@ -1092,63 +1160,6 @@ class _OverviewCard extends StatelessWidget {
   }
 }
 
-class _OverviewCardIcon extends StatelessWidget {
-  final IconData icon;
-  final String value;
-  final String status;
-  final VoidCallback onTap;
-  const _OverviewCardIcon({
-    required this.icon,
-    required this.value,
-    required this.status,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Column(
-          children: [
-            Icon(icon, color: AppColors.primary, size: 24),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: GoogleFonts.manrope(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: AppColors.onBackground,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              status,
-              style: GoogleFonts.manrope(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: AppColors.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // ─── Active Crop Card ─────────────────────────────────────────────────
 
 class _ActiveCropCard extends StatelessWidget {
@@ -1206,6 +1217,8 @@ class _ActiveCropCard extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   crop[0].toUpperCase() + crop.substring(1),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
@@ -1459,12 +1472,16 @@ class _CropSelector extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              crop[0].toUpperCase() + crop.substring(1),
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppColors.primary,
+            Flexible(
+              child: Text(
+                crop[0].toUpperCase() + crop.substring(1),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.primary,
+                ),
               ),
             ),
             const SizedBox(width: 4),

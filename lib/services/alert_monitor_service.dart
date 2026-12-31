@@ -304,6 +304,7 @@ class AlertMonitorService {
   void Function()? _savedModeListener;
 
   Timer? _evalTimer;
+  Timer? _freshnessTimer;
   StreamSubscription<SensorData>? _subscription;
   SensorService? _sensorService;
   SensorData? _pending;
@@ -364,6 +365,68 @@ class AlertMonitorService {
       onError: (Object e) =>
           debugPrint('AlertMonitorService: sensor stream error: $e'),
     );
+
+    // A silent feed emits nothing, so the freshness barrier never runs
+    // again. Poll the LastUpdate stamp so alerts pause and the dashboard
+    // banner appears even when the device stops publishing mid-session.
+    if (sensorStream == null) {
+      _freshnessTimer?.cancel();
+      _freshnessTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => unawaited(checkLiveness()),
+      );
+    }
+  }
+
+  /// Re-reads the root LastUpdate age when the stream is silent.
+  @visibleForTesting
+  Future<void> checkLiveness() async {
+    if (sensorData.value == null) return;
+    final provider = _lastUpdateAgeFn ?? _sensorService?.lastUpdateAge;
+    if (provider == null) return;
+
+    Duration? age;
+    try {
+      age = await provider();
+    } catch (e) {
+      debugPrint('AlertMonitorService: LastUpdate check failed: $e');
+      return;
+    }
+    if (age == null) return;
+
+    final normalized = age < Duration.zero ? Duration.zero : age;
+    if (normalized < _freshWindow) {
+      _replaySignature = null;
+      _liveVerified = true;
+      _setLiveness(const MonitorLivenessState.fresh());
+      return;
+    }
+
+    final minutesAgo = (normalized.inSeconds / 60).ceil();
+    if (_savedReadingsOn) {
+      _setLiveness(MonitorLivenessState.saved(minutesAgo: minutesAgo));
+    } else {
+      _setLiveness(
+        MonitorLivenessState(MonitorLiveness.offline, minutesAgo: minutesAgo),
+      );
+    }
+  }
+
+  /// Re-reads the newest snapshot on demand (refresh button / resume).
+  ///
+  /// A no-op when the feed is unreachable or the snapshot is empty, so a
+  /// transient Firebase miss cannot blank the dashboard.
+  Future<void> refresh() async {
+    final service = _sensorService;
+    if (service == null) return;
+    try {
+      final data = await service.getLatestData();
+      if (data.isEmpty) return;
+      _ingest(data);
+      unawaited(checkLiveness());
+    } catch (e) {
+      debugPrint('AlertMonitorService: manual refresh failed: $e');
+    }
   }
 
   /// Runtime mode switch (no restart needed). Flipping ON re-derives the
@@ -422,6 +485,8 @@ class AlertMonitorService {
     _subscription = null;
     _evalTimer?.cancel();
     _evalTimer = null;
+    _freshnessTimer?.cancel();
+    _freshnessTimer = null;
     _pending = null;
     final listener = _savedModeListener;
     final listenable = _savedModeListen;
@@ -1033,11 +1098,7 @@ class AlertMonitorService {
   /// directions are stamped together on delivery, so the newer of the two
   /// stamps is the one the user last saw an alarm through. [cooldown] comes
   /// from the rule, so each sensor can have its own quiet period.
-  bool _alertCooldownOpen(
-    String paramKey,
-    DateTime now,
-    Duration cooldown,
-  ) {
+  bool _alertCooldownOpen(String paramKey, DateTime now, Duration cooldown) {
     final low = _side('$paramKey|low').lastNotifiedAt;
     final high = _side('$paramKey|high').lastNotifiedAt;
     final DateTime? newest;

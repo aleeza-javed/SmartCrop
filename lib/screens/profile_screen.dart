@@ -12,6 +12,7 @@ import 'edit_profile_screen.dart';
 import 'field_location_screen.dart';
 import 'help_center_screen.dart';
 import 'login_screen.dart';
+import 'server_settings_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -278,6 +279,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   title: 'Use saved readings when the sensor is offline',
                   subtitle: _savedReadingsSubtitle(),
                   onTap: _toggleSavedReadings,
+                ),
+
+                const SizedBox(height: 12),
+
+                _SettingCard(
+                  icon: Icons.dns_rounded,
+                  iconColor: AppColors.tertiary,
+                  title: 'Backend Server',
+                  subtitle: 'Change',
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ServerSettingsScreen(),
+                    ),
+                  ),
                 ),
               ],
             ),

@@ -241,6 +241,29 @@ void main() {
     });
   });
 
+  test(
+    '(f) silent feed: polling LastUpdate pauses without a new snapshot',
+    () async {
+      await boot(Duration.zero);
+      await emits(_reading());
+      expect(monitor.liveness.value.isLive, isTrue);
+
+      // The device stops publishing: no new stream event arrives, but the
+      // LastUpdate stamp grows old. The periodic check must surface it.
+      age = const Duration(minutes: 12);
+      await monitor.checkLiveness();
+
+      expect(monitor.liveness.value.mode, MonitorLiveness.offline);
+      expect(monitor.liveness.value.minutesAgo, 12);
+      expect(shownCount, 0);
+
+      // Publishing resumes; the next poll clears the pause.
+      age = Duration.zero;
+      await monitor.checkLiveness();
+      expect(monitor.liveness.value.isLive, isTrue);
+    },
+  );
+
   test('(e) resetAlertState cannot make a stale snapshot alertable', () async {
     await boot(Duration.zero);
     await emits(_reading());

@@ -8,7 +8,6 @@ import '../services/sensor_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/saved_readings.dart';
 import '../widgets/weather_location_name.dart';
-import 'device_pairing_screen.dart';
 
 class SensorsTab extends StatefulWidget {
   final String crop;
@@ -63,7 +62,11 @@ class _SensorsTabState extends State<SensorsTab> {
           // ── Location Card ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _LocationCard(lastUpdated: _formatTime(DateTime.now())),
+            child: _LocationCard(
+              lastUpdated: data.lastUpdate == null
+                  ? 'Unknown'
+                  : _formatTime(data.lastUpdate!),
+            ),
           ),
           const SizedBox(height: 24),
 
@@ -100,17 +103,21 @@ class _SensorsTabState extends State<SensorsTab> {
                 ),
                 _SimpleMetricCard(
                   label: 'pH Level',
-                  value: data.pH.toStringAsFixed(1),
+                  value: data.pH > 0 ? data.pH.toStringAsFixed(1) : '--',
                   unit: '',
                   status: _pHStatus(data.pH),
-                  statusColor: _StatusColor.teal,
+                  statusColor: data.pH > 0
+                      ? _StatusColor.teal
+                      : _StatusColor.amber,
                 ),
                 _SimpleMetricCard(
-                  label: 'Humidity',
-                  value: data.airHumidity.toStringAsFixed(0),
-                  unit: '%',
-                  status: 'Good',
-                  statusColor: _StatusColor.green,
+                  label: 'Light',
+                  value: data.lightPercent > 0
+                      ? data.lightPercent.toStringAsFixed(0)
+                      : '--',
+                  unit: data.lightPercent > 0 ? '%' : '',
+                  status: _lightStatus(data.lightPercent),
+                  statusColor: _StatusColor.amber,
                 ),
                 _SimpleMetricCard(
                   label: 'Soil Temp',
@@ -128,10 +135,12 @@ class _SensorsTabState extends State<SensorsTab> {
                 ),
                 _SimpleMetricCard(
                   label: 'EC',
-                  value: data.ec.toStringAsFixed(2),
+                  value: data.ec > 0 ? data.ec.toStringAsFixed(2) : '--',
                   unit: '',
-                  status: 'Live',
-                  statusColor: _StatusColor.teal,
+                  status: data.ec > 0 ? 'Live' : 'No data',
+                  statusColor: data.ec > 0
+                      ? _StatusColor.teal
+                      : _StatusColor.amber,
                 ),
                 _SimpleMetricCard(
                   label: 'Rain',
@@ -165,7 +174,7 @@ class _SensorsTabState extends State<SensorsTab> {
                 Expanded(
                   child: _NutrientCard(
                     symbol: 'N',
-                    value: data.n.toStringAsFixed(0),
+                    value: data.n > 0 ? data.n.toStringAsFixed(0) : '--',
                     unit: 'ppm',
                     status: data.n.toNutrientStatus().label,
                   ),
@@ -174,7 +183,7 @@ class _SensorsTabState extends State<SensorsTab> {
                 Expanded(
                   child: _NutrientCard(
                     symbol: 'P',
-                    value: data.p.toStringAsFixed(0),
+                    value: data.p > 0 ? data.p.toStringAsFixed(0) : '--',
                     unit: 'ppm',
                     status: data.p.toNutrientStatus().label,
                   ),
@@ -183,7 +192,7 @@ class _SensorsTabState extends State<SensorsTab> {
                 Expanded(
                   child: _NutrientCard(
                     symbol: 'K',
-                    value: data.k.toStringAsFixed(0),
+                    value: data.k > 0 ? data.k.toStringAsFixed(0) : '--',
                     unit: 'ppm',
                     status: data.k.toNutrientStatus().label,
                   ),
@@ -215,54 +224,13 @@ class _SensorsTabState extends State<SensorsTab> {
           // ── Device Status ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Device Status',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.onBackground,
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const DevicePairingScreen(),
-                    ),
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.add_rounded,
-                          size: 14,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Pair Device',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+            child: Text(
+              'Device Status',
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: AppColors.onBackground,
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -289,7 +257,15 @@ class _SensorsTabState extends State<SensorsTab> {
     return 'Cool';
   }
 
+  String _lightStatus(double light) {
+    if (light <= 0) return 'No data';
+    if (light < 25) return 'Low';
+    if (light <= 75) return 'Good';
+    return 'Bright';
+  }
+
   String _pHStatus(double pH) {
+    if (pH <= 0) return 'No data';
     if (pH >= 6.0 && pH <= 7.5) return 'Neutral';
     if (pH < 6.0) return 'Acidic';
     return 'Alkaline';
@@ -305,6 +281,8 @@ class _SensorsTabState extends State<SensorsTab> {
 extension on NutrientStatus {
   String get label {
     switch (this) {
+      case NutrientStatus.unknown:
+        return 'No data';
       case NutrientStatus.adequate:
         return 'Adequate';
       case NutrientStatus.low:
@@ -784,10 +762,7 @@ class _TrendChartCardState extends State<_TrendChartCard> {
               child: Center(child: CircularProgressIndicator()),
             )
           else if (values.isEmpty)
-            const SizedBox(
-              height: 150,
-              child: _TrendEmptyState(),
-            )
+            const SizedBox(height: 150, child: _TrendEmptyState())
           else ...[
             _TrendDelta(delta: delta, range: _range),
             const SizedBox(height: 16),
@@ -840,16 +815,12 @@ List<double> _normalise(List<double> values) {
   final maxValue = values.reduce(max);
   final span = maxValue - minValue;
   if (span == 0) return values.map((_) => 0.5).toList(growable: false);
-  return values
-      .map((v) => (v - minValue) / span)
-      .toList(growable: false);
+  return values.map((v) => (v - minValue) / span).toList(growable: false);
 }
 
 List<String> _axisLabels(int range) {
   final now = DateTime.now();
-  final span = range == 0
-      ? const Duration(hours: 24)
-      : const Duration(days: 7);
+  final span = range == 0 ? const Duration(hours: 24) : const Duration(days: 7);
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   return List.generate(4, (i) {

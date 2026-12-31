@@ -3,11 +3,16 @@ import 'package:flutter/foundation.dart';
 import '../models/sensor_data.dart';
 import '../models/weather_model.dart';
 import 'location_service.dart';
+import 'saved_readings_service.dart';
 import 'sensor_service.dart';
 import 'weather_service.dart';
 
 /// Where the climate inputs of the crop suggestion came from.
-enum ClimateSource { weather, sensor }
+///
+/// [savedSensor] is the DHT11 fallback evaluated while the user has
+/// enabled "Use saved readings": the values are real but may be older than
+/// [CropSuggestionService.sensorFreshLimit], so the UI labels them saved.
+enum ClimateSource { weather, sensor, savedSensor }
 
 /// Climate (temperature + humidity) resolved to exactly one source, with the
 /// place name the user will recognise it by.
@@ -88,6 +93,7 @@ class CropSuggestionService {
   final Future<WeatherData> Function() _fetchWeather;
   final Future<Duration?> Function() _sensorAge;
   final Future<String?> Function() _placeName;
+  final bool Function() _savedModeOn;
 
   CropSuggestionService({
     /// Defaults to WeatherService.getWeatherForAnalysis: saved field
@@ -97,9 +103,15 @@ class CropSuggestionService {
     /// optional root LastUpdate stamp.
     Future<Duration?> Function()? sensorAge,
     Future<String?> Function()? placeName,
+    /// Defaults to the persisted "Use saved readings" setting. When ON,
+    /// the stored sensor snapshot is allowed through even when the
+    /// ESP32 has stopped publishing, and is labelled as saved.
+    bool Function()? savedMode,
   })  : _fetchWeather = fetchWeather ?? WeatherService.getWeatherForAnalysis,
         _sensorAge = sensorAge ?? _defaultSensorAge,
-        _placeName = placeName ?? _defaultPlaceName;
+        _placeName = placeName ?? _defaultPlaceName,
+        _savedModeOn =
+            savedMode ?? (() => SavedReadingsService.instance.enabled.value);
 
   static Future<Duration?> _defaultSensorAge() =>
       SensorService().lastUpdateAge();
@@ -139,25 +151,34 @@ class CropSuggestionService {
       );
     }
 
-    // ── 2. DHT11 fallback: only with a fresh LastUpdate stamp ──
+    // ── 2. DHT11 fallback: fresh LastUpdate by default ──
     // Without the timestamp the root values cannot be dated - the last
     // value a switched-off device uploaded stays "current" forever.
+    // Exception: the user explicitly enabled "Use saved readings" (the
+    // ESP32 is often offline), so the stored snapshot is accepted and
+    // marked [ClimateSource.savedSensor] instead of being blocked.
     final weatherNote = _describeWeatherFailure(weather, weatherError);
 
     final age = await _sensorAge();
-    if (age == null) {
-      return ClimateResolution.unavailable(
-        'weather unavailable ($weatherNote); and the sensor root has no '
-        'freshness timestamp (LastUpdate), so the live DHT11 values '
-        'cannot be dated',
-      );
-    }
-    if (age > sensorFreshLimit) {
-      return ClimateResolution.unavailable(
-        'weather unavailable ($weatherNote); and the sensor reading is '
-        'stale (last publish ${_humanize(age)} ago, fresh window is '
-        '${_humanize(sensorFreshLimit)})',
-      );
+    final savedModeOn = _savedModeOn();
+    final fresh = age != null && age <= sensorFreshLimit;
+    final useSaved = savedModeOn && !fresh;
+
+    if (!useSaved) {
+      if (age == null) {
+        return ClimateResolution.unavailable(
+          'weather unavailable ($weatherNote); and the sensor root has no '
+          'freshness timestamp (LastUpdate), so the live DHT11 values '
+          'cannot be dated',
+        );
+      }
+      if (age > sensorFreshLimit) {
+        return ClimateResolution.unavailable(
+          'weather unavailable ($weatherNote); and the sensor reading is '
+          'stale (last publish ${_humanize(age)} ago, fresh window is '
+          '${_humanize(sensorFreshLimit)})',
+        );
+      }
     }
 
     final sensorValid = sensor != null &&
@@ -168,7 +189,8 @@ class CropSuggestionService {
         ClimateReading(
           temperature: sensor.airTemp,
           humidity: sensor.airHumidity,
-          source: ClimateSource.sensor,
+          source:
+              useSaved ? ClimateSource.savedSensor : ClimateSource.sensor,
         ),
       );
     }

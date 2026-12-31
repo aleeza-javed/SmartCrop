@@ -29,8 +29,14 @@ def print_response(title, response):
         print(response.text)
 
 def top_crops(data):
-    """Actual API contract: returns {'recommended_crops': [.., .., ..]}."""
-    return list(data.get("recommended_crops") or [])
+    """Actual API contract: returns {'recommended_crops': [.., .., ..]}.
+
+    Each entry may be a plain crop string (older contract) or an object such
+    as {"crop": "rice", "confidence": 97.2} (current contract). Normalise both
+    to a list of crop names so the rest of this script can format them.
+    """
+    raw = data.get("recommended_crops") or []
+    return [c.get("crop") if isinstance(c, dict) else c for c in raw]
 
 def top1(data):
     crops = top_crops(data)

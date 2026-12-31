@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../services/alert_monitor_service.dart';
 import '../services/crop_api_service.dart';
 import '../services/crop_suggestion_service.dart';
 import '../models/sensor_data.dart';
@@ -10,6 +12,16 @@ import '../theme/app_colors.dart';
 // regional average placeholder until a mm-based rainfall source is available.
 const double kDefaultRegionalRainfallMm = 100.0;
 
+typedef CropPredictor = Future<List<CropPrediction>> Function({
+  required double nitrogen,
+  required double phosphorus,
+  required double potassium,
+  required double temperature,
+  required double humidity,
+  required double ph,
+  required double rainfall,
+});
+
 class AiCropScreen extends StatefulWidget {
   final SensorData? sensorData;
   final String crop;
@@ -18,12 +30,25 @@ class AiCropScreen extends StatefulWidget {
   /// Weather-first climate resolution. Overridable by tests; production
   /// default reads WeatherService (cached) + the sensor's LastUpdate stamp.
   final CropSuggestionService? suggestionService;
+
+  /// Optional live sensor feed used when [sensorData] was null at open time
+  /// (the dashboard may still be waiting for its first snapshot). Production
+  /// defaults to [AlertMonitorService.instance.sensorData]; tests can inject
+  /// their own notifier.
+  final ValueListenable<SensorData?>? liveSensor;
+
+  /// Prediction backend. Overridable by tests; production calls the Flask
+  /// `/predict` endpoint.
+  final CropPredictor? predictor;
+
   const AiCropScreen({
     super.key,
     this.sensorData,
     this.crop = 'wheat',
     this.onAcceptCrop,
     this.suggestionService,
+    this.liveSensor,
+    this.predictor,
   });
 
   @override
@@ -36,12 +61,43 @@ class _AiCropScreenState extends State<AiCropScreen> {
   ClimateResolution? _climate;
   List<String> _blockers = const [];
 
+  SensorData? _sensor;
+  ValueListenable<SensorData?>? _sensorListen;
+  VoidCallback? _sensorListener;
+  bool _resolving = false;
+  bool _resolveQueued = false;
+
   CropSuggestionService get _suggestionService =>
       widget.suggestionService ?? CropSuggestionService();
 
   @override
   void initState() {
     super.initState();
+    _sensor = widget.sensorData;
+    if (_sensor == null) {
+      // The dashboard's first realtime snapshot can arrive a few seconds
+      // after launch (the root listener downloads sensor_history). Keep the
+      // screen subscribable so opening it early is not a dead end.
+      _sensorListen =
+          widget.liveSensor ?? AlertMonitorService.instance.sensorData;
+      _sensor = _sensorListen!.value;
+      _sensorListener = _onLiveSensor;
+      _sensorListen!.addListener(_sensorListener!);
+    }
+    _resolveClimate();
+  }
+
+  @override
+  void dispose() {
+    final listener = _sensorListener;
+    if (listener != null) _sensorListen?.removeListener(listener);
+    super.dispose();
+  }
+
+  void _onLiveSensor() {
+    final next = _sensorListen?.value;
+    if (next == null || identical(next, _sensor)) return;
+    setState(() => _sensor = next);
     _resolveClimate();
   }
 
@@ -49,16 +105,30 @@ class _AiCropScreenState extends State<AiCropScreen> {
   /// failure lands in _blockers with a named reason; the analysis button
   /// stays disabled until the list is empty.
   Future<void> _resolveClimate() async {
-    final climate = await _suggestionService
-        .resolveClimate(sensor: widget.sensorData);
+    if (_resolving) {
+      _resolveQueued = true;
+      return;
+    }
+    _resolving = true;
+    final sensor = _sensor;
+    final ClimateResolution climate;
+    try {
+      climate = await _suggestionService.resolveClimate(sensor: sensor);
+    } finally {
+      _resolving = false;
+    }
     if (!mounted) return;
     setState(() {
       _climate = climate;
       _blockers = CropSuggestionService.blockersFor(
-        sensor: widget.sensorData,
+        sensor: sensor,
         climate: climate,
       );
     });
+    if (_resolveQueued) {
+      _resolveQueued = false;
+      if (!identical(sensor, _sensor)) await _resolveClimate();
+    }
   }
 
   bool get _ready =>
@@ -66,7 +136,7 @@ class _AiCropScreenState extends State<AiCropScreen> {
 
   Future<void> _runAnalysis() async {
     final climate = _climate?.reading;
-    final sensor = widget.sensorData;
+    final sensor = _sensor;
 
     // Decision 3: never send 0 or NaN. If anything is missing the model
     // is simply not called.
@@ -96,7 +166,8 @@ class _AiCropScreenState extends State<AiCropScreen> {
     });
 
     try {
-      final crops = await CropApiService.predictCrops(
+      final predict = widget.predictor ?? CropApiService.predictCrops;
+      final crops = await predict(
         nitrogen: sensor.n,
         phosphorus: sensor.p,
         potassium: sensor.k,
@@ -140,7 +211,7 @@ class _AiCropScreenState extends State<AiCropScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _SoilSnapshotCard(
-                    sensorData: widget.sensorData,
+                    sensorData: _sensor,
                     climate: _climate,
                     rainfallMm: kDefaultRegionalRainfallMm,
                   ),
@@ -262,12 +333,15 @@ class _AiCropScreenState extends State<AiCropScreen> {
                           const Icon(Icons.model_training_rounded,
                               size: 14, color: AppColors.primary),
                           const SizedBox(width: 6),
-                          Text(
-                            'Powered by SmartCrop ML Model',
-                            style: GoogleFonts.manrope(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.onSurfaceVariant,
+                          Flexible(
+                            child: Text(
+                              'Powered by SmartCrop ML Model',
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.manrope(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ],
@@ -386,16 +460,20 @@ class _CropMatchCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text(
-                      cropName[0].toUpperCase() + cropName.substring(1),
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.onBackground,
+                    Expanded(
+                      child: Text(
+                        cropName[0].toUpperCase() + cropName.substring(1),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.onBackground,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    if (index == 0)
+                    if (index == 0) ...[
+                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
@@ -405,6 +483,8 @@ class _CropMatchCard extends StatelessWidget {
                         ),
                         child: Text(
                           'Best Match',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: GoogleFonts.manrope(
                             fontSize: 9,
                             fontWeight: FontWeight.w700,
@@ -412,6 +492,7 @@ class _CropMatchCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -424,10 +505,11 @@ class _CropMatchCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
                     _MiniTag(label: 'Water: ${_waterForCrop(cropName)}'),
-                    const SizedBox(width: 6),
                     _MiniTag(label: 'Profit: ${_profitForCrop(cropName)}'),
                   ],
                 ),
@@ -686,13 +768,38 @@ class _SoilSnapshotCard extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _SoilStat(label: 'N', value: '${sensorData?.n.toStringAsFixed(0) ?? '—'} ppm'),
-              _SoilStat(label: 'P', value: '${sensorData?.p.toStringAsFixed(0) ?? '—'} ppm'),
-              _SoilStat(label: 'K', value: '${sensorData?.k.toStringAsFixed(0) ?? '—'} ppm'),
-              _SoilStat(label: 'pH', value: sensorData?.pH.toStringAsFixed(1) ?? '—'),
-              _SoilStat(label: 'Moisture', value: '${sensorData?.soilHumidity.toStringAsFixed(0) ?? '—'}%'),
+              Expanded(
+                child: _SoilStat(
+                  label: 'N',
+                  value: '${sensorData?.n.toStringAsFixed(0) ?? '—'} ppm',
+                ),
+              ),
+              Expanded(
+                child: _SoilStat(
+                  label: 'P',
+                  value: '${sensorData?.p.toStringAsFixed(0) ?? '—'} ppm',
+                ),
+              ),
+              Expanded(
+                child: _SoilStat(
+                  label: 'K',
+                  value: '${sensorData?.k.toStringAsFixed(0) ?? '—'} ppm',
+                ),
+              ),
+              Expanded(
+                child: _SoilStat(
+                  label: 'pH',
+                  value: sensorData?.pH.toStringAsFixed(1) ?? '—',
+                ),
+              ),
+              Expanded(
+                child: _SoilStat(
+                  label: 'Moisture',
+                  value:
+                      '${sensorData?.soilHumidity.toStringAsFixed(0) ?? '—'}%',
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -729,13 +836,15 @@ class _SoilSnapshotCard extends StatelessWidget {
               const Icon(Icons.umbrella_rounded,
                   color: Colors.white70, size: 13),
               const SizedBox(width: 6),
-              Text(
-                'Rainfall: ${rainfallMm.toStringAsFixed(0)} mm '
-                '(estimated default)',
-                style: GoogleFonts.manrope(
-                  fontSize: 11,
-                  color: Colors.white70,
-                  fontWeight: FontWeight.w500,
+              Expanded(
+                child: Text(
+                  'Rainfall: ${rainfallMm.toStringAsFixed(0)} mm '
+                  '(estimated default)',
+                  style: GoogleFonts.manrope(
+                    fontSize: 11,
+                    color: Colors.white70,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ],
@@ -745,8 +854,9 @@ class _SoilSnapshotCard extends StatelessWidget {
     );
   }
 
-  /// "24.6 °C · weather (Ludhiana, Punjab, India)" / "… · sensor" or an
-  /// explicit unavailable marker when neither source could deliver.
+  /// "24.6 °C · weather (Ludhiana, Punjab, India)" / "… · sensor" /
+  /// "… · saved sensor" or an explicit unavailable marker when neither
+  /// source could deliver.
   static String _climateValue({
     required double? ok,
     required String suffix,
@@ -756,6 +866,9 @@ class _SoilSnapshotCard extends StatelessWidget {
     if (ok == null) return 'Not available';
     if (source == ClimateSource.weather) {
       return '${ok.toStringAsFixed(1)} $suffix · weather ($place)';
+    }
+    if (source == ClimateSource.savedSensor) {
+      return '${ok.toStringAsFixed(1)} $suffix · saved sensor';
     }
     return '${ok.toStringAsFixed(1)} $suffix · sensor';
   }
@@ -877,26 +990,35 @@ class _SoilStat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Column(
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: GoogleFonts.manrope(
-            fontSize: 10,
-            color: Colors.white60,
-            fontWeight: FontWeight.w600,
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: GoogleFonts.manrope(
+                fontSize: 10,
+                color: Colors.white60,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

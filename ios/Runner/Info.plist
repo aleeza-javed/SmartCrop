@@ -60,6 +60,17 @@
 			</array>
 		</dict>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Smart Crop connects to the SmartCrop backend running on your local network to fetch crop advice and analytics.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- The SmartCrop backend is a local LAN Flask server over plain HTTP
+		     (http://<PC-IP>:5000). ATS blocks cleartext by default, and LAN
+		     IPs vary, so cleartext must be allowed. WARNING: this permits
+		     arbitrary HTTP loads app-wide; keep it for development only. -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+
+import 'server_config_service.dart';
 
 /// Thrown when the SmartCrop backend answers with a non-200 status.
 /// Carries the server-provided `error` message when there is one.
@@ -144,7 +145,8 @@ class FertilizerRecommendation {
       parameter: json['parameter'] as String? ?? parameter,
       label: json['label'] as String? ?? parameter,
       unit: json['unit'] as String? ?? '',
-      band: (json['band'] as List<dynamic>?)
+      band:
+          (json['band'] as List<dynamic>?)
               ?.map((e) => (e as num?)?.toDouble() ?? 0)
               .toList() ??
           const [],
@@ -207,7 +209,8 @@ class FertilizerHealth {
       scoreOutOf: (json['score_out_of'] as num?)?.toInt() ?? 100,
       status: json['status'] as String? ?? 'NO_READING',
       partial: json['partial'] as bool? ?? false,
-      evaluated: (json['evaluated'] as List<dynamic>?)
+      evaluated:
+          (json['evaluated'] as List<dynamic>?)
               ?.map((e) => e as String)
               .toList() ??
           const [],
@@ -304,7 +307,8 @@ class FertilizerReport {
       staleAfterSeconds: (json['stale_after_seconds'] as num?)?.toInt() ?? 0,
       health: json['health'] is Map
           ? FertilizerHealth.fromJson(
-              Map<String, dynamic>.from(json['health'] as Map))
+              Map<String, dynamic>.from(json['health'] as Map),
+            )
           : const FertilizerHealth(
               score: 0,
               scoreOutOf: 100,
@@ -316,7 +320,8 @@ class FertilizerReport {
             ),
       summary: json['summary'] is Map
           ? FertilizerSummary.fromJson(
-              Map<String, dynamic>.from(json['summary'] as Map))
+              Map<String, dynamic>.from(json['summary'] as Map),
+            )
           : const FertilizerSummary(
               requiredCount: 0,
               withinRange: [],
@@ -372,47 +377,55 @@ class MonitoringResult {
     return MonitoringResult(
       overallStatus: json['overall_status'] as String? ?? '',
       healthScore: (json['health_score'] as num?)?.toInt() ?? 0,
-      persistentIssues: (json['persistent_issues'] as List<dynamic>?)
+      persistentIssues:
+          (json['persistent_issues'] as List<dynamic>?)
               ?.map((e) => e as String)
               .toList() ??
           [],
-      alerts: (json['alerts'] as List<dynamic>?)
+      alerts:
+          (json['alerts'] as List<dynamic>?)
               ?.map((e) => MonitoringAlert.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
-      recommendations: (json['recommendations'] as List<dynamic>?)
+      recommendations:
+          (json['recommendations'] as List<dynamic>?)
               ?.map((e) => e as String)
               .toList() ??
           [],
-      parameterResults: json['parameter_results'] as Map<String, dynamic>? ?? {},
+      parameterResults:
+          json['parameter_results'] as Map<String, dynamic>? ?? {},
     );
   }
 }
 
 class CropApiService {
-  // Optional compile-time override, e.g.
-  //   --dart-define=SMARTCROP_API=http://10.0.2.2:5000
-  //   --dart-define=SMARTCROP_API=http://<mac-lan-ip>:5000   (physical device)
-  // The LAN IP changes whenever WiFi reconnects, so it must not be baked in.
+  /// ── Backend address ───────────────────────────────────────────────────
+  ///
+  /// The runtime address is stored in [ServerConfigService] and can be
+  /// changed from Profile → Backend Server. Set it to the LAN IPv4 address of
+  /// the PC running Flask (macOS: `ipconfig getifaddr en0`) plus port 5000.
+  /// A physical phone cannot reach `localhost`/`127.0.0.1`, and `10.0.2.2`
+  /// only works on the Android emulator.
+  ///
+  /// Optional compile-time override, e.g.
+  ///   --dart-define=SMARTCROP_API=http://192.168.18.84:5000
   static const _configuredBaseUrl = String.fromEnvironment('SMARTCROP_API');
 
   /// Backend base URL.
   ///
-  /// A compile-time `SMARTCROP_API` always wins. Without it the default is
-  /// chosen per platform so the usual development targets work with no flags:
-  /// the Android emulator reaches the host through 10.0.2.2, while the iOS
-  /// simulator, desktop and web share the host loopback (127.0.0.1). A
-  /// physical phone must pass its Mac's LAN IP via `SMARTCROP_API`, because it
-  /// cannot be discovered at build time.
+  /// A compile-time `SMARTCROP_API` always wins; otherwise this is the value
+  /// the user saved in Profile → Backend Server.
   static String get baseUrl {
     if (_configuredBaseUrl.isNotEmpty) return _configuredBaseUrl;
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      return 'http://10.0.2.2:5000';
-    }
-    return 'http://127.0.0.1:5000';
+    return ServerConfigService.instance.baseUrl.value;
   }
 
   static const _timeout = Duration(seconds: 10);
+
+  // Report endpoints receive the whole sensor history (wheat alone can exceed
+  // ~1.9 MB of JSON), so they need a more forgiving upload window than the
+  // small prediction/monitor calls above.
+  static const _reportTimeout = Duration(seconds: 30);
 
   static Future<List<CropPrediction>> predictCrops({
     required double nitrogen,
@@ -423,19 +436,21 @@ class CropApiService {
     required double ph,
     required double rainfall,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/predict'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({
-        'N': nitrogen,
-        'P': phosphorus,
-        'K': potassium,
-        'temperature': temperature,
-        'humidity': humidity,
-        'ph': ph,
-        'rainfall': rainfall,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/predict'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({
+            'N': nitrogen,
+            'P': phosphorus,
+            'K': potassium,
+            'temperature': temperature,
+            'humidity': humidity,
+            'ph': ph,
+            'rainfall': rainfall,
+          }),
+        )
+        .timeout(_timeout);
 
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
@@ -449,10 +464,12 @@ class CropApiService {
   }
 
   static Future<Map<String, dynamic>> features() async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/features'),
-      headers: {'Content-Type': 'application/json'},
-    ).timeout(_timeout);
+    final response = await http
+        .get(
+          Uri.parse('$baseUrl/features'),
+          headers: {'Content-Type': 'application/json'},
+        )
+        .timeout(_timeout);
 
     if (response.statusCode == 200) {
       return json.decode(response.body);
@@ -484,11 +501,13 @@ class CropApiService {
       if (readingAt != null) 'timestamp': readingAt.toUtc().toIso8601String(),
     };
 
-    final response = await http.post(
-      Uri.parse('$baseUrl/fertilizer'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode(body),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/fertilizer'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode(body),
+        )
+        .timeout(const Duration(seconds: 10));
 
     if (response.statusCode == 200) {
       final decoded = json.decode(response.body);
@@ -498,7 +517,8 @@ class CropApiService {
       return FertilizerReport.fromJson(Map<String, dynamic>.from(decoded));
     }
 
-    String message = 'Fertilizer advice unavailable (server ${response.statusCode}).';
+    String message =
+        'Fertilizer advice unavailable (server ${response.statusCode}).';
     try {
       final decoded = json.decode(response.body);
       if (decoded is Map && decoded['error'] is String) {
@@ -514,19 +534,20 @@ class CropApiService {
     required String crop,
     required Map<String, double> current,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/monitor'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({
-        'crop': crop,
-        'current': current,
-      }),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/monitor'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'crop': crop, 'current': current}),
+        )
+        .timeout(const Duration(seconds: 10));
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
       return MonitoringResult.fromJson(data as Map<String, dynamic>);
     } else {
-      throw Exception('Monitoring alerts unavailable (server ${response.statusCode}).');
+      throw Exception(
+        'Monitoring alerts unavailable (server ${response.statusCode}).',
+      );
     }
   }
 
@@ -534,58 +555,80 @@ class CropApiService {
     required String crop,
     required List<Map<String, dynamic>> history,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/reports/water'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({'crop': crop, 'history': history}),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/reports/water'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'crop': crop, 'history': history}),
+        )
+        .timeout(_reportTimeout);
     if (response.statusCode == 200) {
-      return WaterReport.fromJson(json.decode(response.body) as Map<String, dynamic>);
+      return WaterReport.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
     }
-    throw Exception('Water report unavailable (server ${response.statusCode}).');
+    throw Exception(
+      'Water report unavailable (server ${response.statusCode}).',
+    );
   }
 
   static Future<NutrientReport> getNutrientReport({
     required String crop,
     required List<Map<String, dynamic>> history,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/reports/nutrients'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({'crop': crop, 'history': history}),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/reports/nutrients'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'crop': crop, 'history': history}),
+        )
+        .timeout(_reportTimeout);
     if (response.statusCode == 200) {
-      return NutrientReport.fromJson(json.decode(response.body) as Map<String, dynamic>);
+      return NutrientReport.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
     }
-    throw Exception('Nutrient report unavailable (server ${response.statusCode}).');
+    throw Exception(
+      'Nutrient report unavailable (server ${response.statusCode}).',
+    );
   }
 
   static Future<MonthlyHealthReport> getMonthlyHealthReport({
     required String crop,
     required List<Map<String, dynamic>> history,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/reports/monthly-health'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({'crop': crop, 'history': history}),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/reports/monthly-health'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'crop': crop, 'history': history}),
+        )
+        .timeout(_reportTimeout);
     if (response.statusCode == 200) {
-      return MonthlyHealthReport.fromJson(json.decode(response.body) as Map<String, dynamic>);
+      return MonthlyHealthReport.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
     }
-    throw Exception('Monthly health unavailable (server ${response.statusCode}).');
+    throw Exception(
+      'Monthly health unavailable (server ${response.statusCode}).',
+    );
   }
 
   static Future<SoilHealthReport> getSoilHealthReport({
     required String crop,
     required List<Map<String, dynamic>> history,
   }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/reports/soil-health'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({'crop': crop, 'history': history}),
-    ).timeout(const Duration(seconds: 10));
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/reports/soil-health'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'crop': crop, 'history': history}),
+        )
+        .timeout(_reportTimeout);
     if (response.statusCode == 200) {
-      return SoilHealthReport.fromJson(json.decode(response.body) as Map<String, dynamic>);
+      return SoilHealthReport.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
     }
     throw Exception('Soil health unavailable (server ${response.statusCode}).');
   }
@@ -627,12 +670,20 @@ class WaterReport {
       status: json['status'] as String? ?? '',
       currentValue: (json['current_value'] as num?)?.toDouble() ?? 0,
       recommendedRange:
-          (json['recommended_range'] as List<dynamic>?)?.map((e) => (e as num).toDouble()).toList() ?? [],
+          (json['recommended_range'] as List<dynamic>?)
+              ?.map((e) => (e as num).toDouble())
+              .toList() ??
+          [],
       unit: json['unit'] as String? ?? '',
       statistics: json['statistics'] as Map<String, dynamic>? ?? {},
-      statusBreakdown: json['status_breakdown'] as Map<String, int>? ?? {},
+      statusBreakdown:
+          (json['status_breakdown'] as Map?)?.map(
+            (key, value) => MapEntry('$key', (value as num?)?.toInt() ?? 0),
+          ) ??
+          const <String, int>{},
       trend: json['trend'] as String? ?? '',
-      warnings: (json['warnings'] as List<dynamic>?)
+      warnings:
+          (json['warnings'] as List<dynamic>?)
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??
           [],
@@ -681,7 +732,8 @@ class MonthlyHealthReport {
   factory MonthlyHealthReport.fromJson(Map<String, dynamic> json) {
     return MonthlyHealthReport(
       crop: json['crop'] as String? ?? '',
-      months: (json['months'] as List<dynamic>?)
+      months:
+          (json['months'] as List<dynamic>?)
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??
           [],
@@ -716,7 +768,8 @@ class SoilHealthReport {
       overallStatus: json['overall_status'] as String? ?? '',
       scoreOutOf: (json['score_out_of'] as num?)?.toInt() ?? 0,
       components: json['components'] as Map<String, dynamic>? ?? {},
-      warnings: (json['warnings'] as List<dynamic>?)
+      warnings:
+          (json['warnings'] as List<dynamic>?)
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??
           [],

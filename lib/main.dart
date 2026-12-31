@@ -5,6 +5,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'firebase_options.dart';
 import 'services/alert_monitor_service.dart';
 import 'services/notification_service.dart';
+import 'services/server_config_service.dart';
 import 'theme/app_theme.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/splash_screen.dart';
@@ -15,9 +16,10 @@ final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  // Runtime backend address from Profile → Backend Server. Loading before
+  // runApp means the first API call already uses the saved URL.
+  await ServerConfigService.instance.load();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   // Threshold alerts. Requested before the first frame so the permission
   // prompt is not competing with the splash animation; a refusal only
   // disables notifications, the app runs either way.

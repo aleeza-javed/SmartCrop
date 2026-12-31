@@ -161,6 +161,7 @@ class SensorService {
         data.soilHumidity,
         data.rainPercent,
         data.ec,
+        data.lightPercent,
       ].join('|');
 
   static String _normalizeCrop(String crop) {

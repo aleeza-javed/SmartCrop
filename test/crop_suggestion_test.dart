@@ -61,11 +61,13 @@ CropSuggestionService serviceOf({
   required Future<WeatherData> Function() weather,
   Future<Duration?> Function()? sensorAge,
   Future<String?> Function()? placeName,
+  bool Function()? savedMode,
 }) =>
     CropSuggestionService(
       fetchWeather: weather,
       sensorAge: sensorAge ?? (() async => null),
       placeName: placeName ?? (() async => 'Ludhiana, Punjab, India'),
+      savedMode: savedMode,
     );
 
 void main() {
@@ -166,6 +168,56 @@ void main() {
       );
       expect(blockers.first, contains('temperature'));
       expect(blockers.last, contains('humidity'));
+    });
+  });
+
+  group('d2. saved readings allow a stale snapshot', () {
+    test('stale timestamp + saved mode -> saved sensor used', () async {
+      final counter = CountingWeather();
+      final resolution = await serviceOf(
+        weather: counter.failing(),
+        sensorAge: () async => const Duration(days: 3),
+        savedMode: () => true,
+      ).resolveClimate(
+        sensor: sensorOf(airTemp: 28.9, airHumidity: 56),
+      );
+
+      final climate = resolution.reading!;
+      expect(climate.source, ClimateSource.savedSensor);
+      expect(climate.temperature, 28.9);
+      expect(climate.humidity, 56);
+      expect(
+        CropSuggestionService.blockersFor(
+          sensor: sensorOf(),
+          climate: resolution,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('no timestamp + saved mode -> saved sensor used', () async {
+      final counter = CountingWeather();
+      final resolution = await serviceOf(
+        weather: counter.failing(),
+        sensorAge: () async => null,
+        savedMode: () => true,
+      ).resolveClimate(
+        sensor: sensorOf(airTemp: 28.9, airHumidity: 56),
+      );
+
+      expect(resolution.reading!.source, ClimateSource.savedSensor);
+    });
+
+    test('saved mode OFF still blocks stale readings', () async {
+      final counter = CountingWeather();
+      final resolution = await serviceOf(
+        weather: counter.failing(),
+        sensorAge: () async => const Duration(days: 3),
+        savedMode: () => false,
+      ).resolveClimate(sensor: sensorOf());
+
+      expect(resolution.reading, isNull);
+      expect(resolution.failureReason, contains('stale'));
     });
   });
 

@@ -876,6 +876,28 @@ def reports_nutrients():
     return jsonify({"crop": crop, "status": overall, "health_score": health_score, "nutrients": nutrient_results, "latest_reading_timestamp": latest.get('timestamp')})
 
 
+def reading_value(reading, key):
+    """Read a parameter using its canonical key or a known history alias.
+
+    The app posts monitor-shaped history (`ph`, `soil_moisture`), while the
+    report code historically looked for `pH` / `soilMoisturePercent`. Without
+    this, monthly averages silently came back as zero for those fields.
+    """
+    aliases = {
+        "pH": ("pH", "ph"),
+        "EC": ("EC", "ec"),
+        "soilMoisturePercent": (
+            "soilMoisturePercent", "soil_moisture", "soil_moisture_percent",
+        ),
+        "soilTemp": ("soilTemp", "soil_temp"),
+    }
+    for name in aliases.get(key, (key,)):
+        value = reading.get(name)
+        if value is not None:
+            return value
+    return None
+
+
 @app.route("/reports/monthly-health", methods=["POST"])
 def reports_monthly_health():
     """Monthly crop health report aggregating historical sensor data."""
@@ -896,7 +918,7 @@ def reports_monthly_health():
     for r in history:
         ts = r.get('timestamp', '')
         try:
-            dt = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+            dt = datetime.datetime.fromisoformat(ts.replace('Z', '+00:00'))
             month_key = f"{dt.year}-{dt.month:02d}"
         except Exception:
             date_key = r.get('dateKey', '')
@@ -920,7 +942,7 @@ def reports_monthly_health():
         param_counts = {}
         for r in month_readings:
             for key in ["N", "P", "K", "pH", "temperature", "humidity", "soilMoisturePercent", "soilTemp", "EC", "RainPercent"]:
-                val = r.get(key)
+                val = reading_value(r, key)
                 if val is not None:
                     if key not in avg_data:
                         avg_data[key] = 0
@@ -938,7 +960,7 @@ def reports_monthly_health():
                 cfg = thresholds.get(param)
                 if not cfg:
                     continue
-                val = r.get(param)
+                val = reading_value(r, param)
                 if val is None:
                     continue
                 try:
@@ -956,7 +978,7 @@ def reports_monthly_health():
         try:
             current = {}
             for param in thresholds:
-                val = month_readings[-1].get(param)
+                val = reading_value(month_readings[-1], param)
                 if val is not None:
                     current[param] = float(val)
             if len(current) >= 3:

@@ -428,10 +428,11 @@ class _WaterUsageCard extends StatelessWidget {
             style: GoogleFonts.manrope(fontSize: 11, color: Colors.grey.shade600),
           ),
           const SizedBox(height: 12),
-          Text(
-            'Recommended: ${report.recommendedRange[0].toStringAsFixed(0)}% – ${report.recommendedRange[1].toStringAsFixed(0)}%',
-            style: GoogleFonts.plusJakartaSans(fontSize: 12, color: Colors.grey.shade600),
-          ),
+          if (report.recommendedRange.length >= 2)
+            Text(
+              'Recommended: ${report.recommendedRange[0].toStringAsFixed(0)}% – ${report.recommendedRange[1].toStringAsFixed(0)}%',
+              style: GoogleFonts.plusJakartaSans(fontSize: 12, color: Colors.grey.shade600),
+            ),
           if (report.statistics['average'] != null)
             Text(
               'Average: ${report.statistics['average'].toStringAsFixed(1)}% (${report.statistics['total_readings'] ?? 0} readings)',

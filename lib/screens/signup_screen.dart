@@ -5,10 +5,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../theme/app_colors.dart';
 import '../services/auth_service.dart';
-import 'login_screen.dart';
+import 'dashboard_screen.dart';
 
-const _bgAsset     = 'assets/background image .jpeg';
-const _logoAsset   = 'assets/smartcrop_new.png';
+const _bgAsset = 'assets/background image .jpeg';
+const _logoAsset = 'assets/smartcrop_new.png';
 const _googleAsset = 'assets/google.jpeg';
 
 class SignupScreen extends StatefulWidget {
@@ -32,10 +32,12 @@ class _SignupScreenState extends State<SignupScreen> {
   @override
   void initState() {
     super.initState();
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-    ));
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+      ),
+    );
   }
 
   @override
@@ -81,21 +83,24 @@ class _SignupScreenState extends State<SignupScreen> {
         displayName: _nameController.text.trim(),
       );
       if (mounted) {
+        // createUserWithEmailAndPassword already signs the user in. Going to
+        // Login here made a successful signup look like "sign up again".
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          MaterialPageRoute(builder: (_) => const DashboardScreen()),
           (route) => false,
         );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Account created! Please sign in.',
+              'Account created! Welcome to SmartCrop.',
               style: GoogleFonts.plusJakartaSans(fontSize: 14),
             ),
             backgroundColor: Colors.green.shade700,
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10)),
+              borderRadius: BorderRadius.circular(10),
+            ),
           ),
         );
       }
@@ -121,7 +126,7 @@ class _SignupScreenState extends State<SignupScreen> {
       if (mounted) {
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          MaterialPageRoute(builder: (_) => const DashboardScreen()),
           (route) => false,
         );
       }
@@ -242,8 +247,11 @@ class _SignupHeroSection extends StatelessWidget {
                           color: Colors.white.withValues(alpha: 0.2),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.arrow_back_ios_new_rounded,
-                            color: Colors.white, size: 18),
+                        child: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white,
+                          size: 18,
+                        ),
                       ),
                     ),
                   ),
@@ -256,7 +264,9 @@ class _SignupHeroSection extends StatelessWidget {
                     color: Colors.white,
                     shape: BoxShape.circle,
                     border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.5), width: 3),
+                      color: Colors.white.withValues(alpha: 0.5),
+                      width: 3,
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.18),
@@ -444,7 +454,9 @@ class _SignupFormCard extends StatelessWidget {
                 child: Text.rich(
                   TextSpan(
                     style: GoogleFonts.plusJakartaSans(
-                        fontSize: 13, color: AppColors.onSurfaceVariant),
+                      fontSize: 13,
+                      color: AppColors.onSurfaceVariant,
+                    ),
                     children: [
                       const TextSpan(text: 'I agree to the '),
                       TextSpan(
@@ -480,22 +492,30 @@ class _SignupFormCard extends StatelessWidget {
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 foregroundColor: Colors.white,
-                disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.6),
+                disabledBackgroundColor: AppColors.primary.withValues(
+                  alpha: 0.6,
+                ),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 elevation: 4,
                 shadowColor: AppColors.primary.withValues(alpha: 0.3),
               ),
               child: loading
                   ? const SizedBox(
-                      width: 22, height: 22,
+                      width: 22,
+                      height: 22,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2.5, color: Colors.white),
+                        strokeWidth: 2.5,
+                        color: Colors.white,
+                      ),
                     )
                   : Text(
                       'Create Account',
                       style: GoogleFonts.plusJakartaSans(
-                          fontSize: 16, fontWeight: FontWeight.w700),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
             ),
           ),
@@ -510,8 +530,12 @@ class _SignupFormCard extends StatelessWidget {
             label: 'Continue with Google',
             icon: ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: Image.asset(_googleAsset, width: 22, height: 22,
-                  fit: BoxFit.cover),
+              child: Image.asset(
+                _googleAsset,
+                width: 22,
+                height: 22,
+                fit: BoxFit.cover,
+              ),
             ),
             onTap: onGoogleTap,
           ),
@@ -522,7 +546,9 @@ class _SignupFormCard extends StatelessWidget {
             child: Text.rich(
               TextSpan(
                 style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14, color: AppColors.onSurfaceVariant),
+                  fontSize: 14,
+                  color: AppColors.onSurfaceVariant,
+                ),
                 children: [
                   const TextSpan(text: 'Already have an account? '),
                   WidgetSpan(
@@ -553,9 +579,10 @@ class _SignupFormCard extends StatelessWidget {
             children: [
               _FeatureItem(icon: Icons.eco_rounded, label: 'Smart Insights'),
               _FeatureItem(
-                  icon: Icons.trending_up_rounded, label: 'Better Decisions'),
-              _FeatureItem(
-                  icon: Icons.moving_rounded, label: 'Higher Yield'),
+                icon: Icons.trending_up_rounded,
+                label: 'Better Decisions',
+              ),
+              _FeatureItem(icon: Icons.moving_rounded, label: 'Higher Yield'),
             ],
           ),
         ],
@@ -602,14 +629,16 @@ class _AuthInputField extends StatelessWidget {
           keyboardType: keyboardType,
           textCapitalization: textCapitalization,
           style: GoogleFonts.plusJakartaSans(
-              fontSize: 14, color: AppColors.onBackground),
+            fontSize: 14,
+            color: AppColors.onBackground,
+          ),
           decoration: InputDecoration(
             hintText: hint,
             hintStyle: GoogleFonts.plusJakartaSans(
-                fontSize: 14,
-                color: AppColors.outline.withValues(alpha: 0.5)),
-            prefixIcon:
-                Icon(prefixIcon, color: AppColors.outline, size: 18),
+              fontSize: 14,
+              color: AppColors.outline.withValues(alpha: 0.5),
+            ),
+            prefixIcon: Icon(prefixIcon, color: AppColors.outline, size: 18),
           ),
         ),
       ],
@@ -650,14 +679,20 @@ class _PasswordField extends StatelessWidget {
           controller: controller,
           obscureText: obscure,
           style: GoogleFonts.plusJakartaSans(
-              fontSize: 14, color: AppColors.onBackground),
+            fontSize: 14,
+            color: AppColors.onBackground,
+          ),
           decoration: InputDecoration(
             hintText: hint,
             hintStyle: GoogleFonts.plusJakartaSans(
-                fontSize: 14,
-                color: AppColors.outline.withValues(alpha: 0.5)),
-            prefixIcon: const Icon(Icons.lock_outline,
-                color: AppColors.outline, size: 18),
+              fontSize: 14,
+              color: AppColors.outline.withValues(alpha: 0.5),
+            ),
+            prefixIcon: const Icon(
+              Icons.lock_outline,
+              color: AppColors.outline,
+              size: 18,
+            ),
             suffixIcon: GestureDetector(
               onTap: onToggle,
               child: Icon(
@@ -681,7 +716,8 @@ class _OrDivider extends StatelessWidget {
     return Row(
       children: [
         const Expanded(
-            child: Divider(color: AppColors.outlineVariant, thickness: 1)),
+          child: Divider(color: AppColors.outlineVariant, thickness: 1),
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
@@ -695,7 +731,8 @@ class _OrDivider extends StatelessWidget {
           ),
         ),
         const Expanded(
-            child: Divider(color: AppColors.outlineVariant, thickness: 1)),
+          child: Divider(color: AppColors.outlineVariant, thickness: 1),
+        ),
       ],
     );
   }
@@ -716,8 +753,9 @@ class _SocialButton extends StatelessWidget {
         onPressed: onTap,
         style: OutlinedButton.styleFrom(
           side: const BorderSide(color: AppColors.outlineVariant),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
           backgroundColor: Colors.transparent,
           foregroundColor: AppColors.onBackground,
         ),
@@ -783,4 +821,3 @@ class _FeatureItem extends StatelessWidget {
     );
   }
 }
-
